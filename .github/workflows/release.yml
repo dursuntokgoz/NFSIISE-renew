@@ -43,8 +43,16 @@ jobs:
           cmake -S src -B build/windows-release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/src/cmake/toolchains/mingw64.cmake" \
-            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,-Bstatic,--whole-archive -lwinpthread -Wl,--no-whole-archive,-Bdynamic"
           cmake --build build/windows-release
+
+      - name: Verify standalone Windows DLL imports (no MinGW runtime DLLs)
+        run: |
+          x86_64-w64-mingw32-objdump -p build/windows-release/nfs2se.exe | grep "DLL Name:"
+          if x86_64-w64-mingw32-objdump -p build/windows-release/nfs2se.exe | grep -iE "libwinpthread|libstdc\+\+|libgcc"; then
+            echo "ERROR: nfs2se.exe still depends on MinGW runtime DLLs!"
+            exit 1
+          fi
 
       - name: Package Windows 10/11 portable bundle
         run: |
