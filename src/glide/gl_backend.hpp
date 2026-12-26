@@ -76,7 +76,9 @@ private:
     bool checkTarget();
     bool createMirrorTargets(std::int32_t width, std::int32_t height);
     void destroyMirrorTargets();
+    GLuint mainFramebuffer() const;
     GLuint activeFramebuffer() const;
+    void resolveMsaaTarget();
 
     void clearUnusedArea(const DisplayRect& display);
     bool windowPixels(int& width, int& height) const;
@@ -90,6 +92,7 @@ private:
 
     const platform::GlApi* m_api = nullptr;
     platform::GlApiKind m_kind = platform::GlApiKind::Desktop;
+    bool m_modernGl = false;
     bool m_initialized = false;
 
     GLuint m_gameVertexShader = 0;
@@ -103,6 +106,7 @@ private:
     GLint m_gameTextureEnabled = -1;
     GLint m_gameFogEnabled = -1;
     GLint m_gameFogColor = -1;
+    GLint m_gameEnhancedLighting = -1;
 
     GLuint m_displayVertexShader = 0;
     GLuint m_displayFragmentShader = 0;
@@ -125,7 +129,13 @@ private:
 
     GLuint m_framebuffer = 0;
     GLuint m_colorTexture = 0;
+    GLuint m_depthTexture = 0;
     GLuint m_depthBuffer = 0;
+    GLuint m_msaaFramebuffer = 0;
+    GLuint m_msaaColorBuffer = 0;
+    GLuint m_msaaDepthBuffer = 0;
+    int m_activeMsaaSamples = 0;
+    bool m_hdrTarget = false;
     GLuint m_mirrorFramebuffers[MIRROR_TARGET_COUNT] = {};
     GLuint m_mirrorColorTextures[MIRROR_TARGET_COUNT] = {};
     GLuint m_mirrorDepthBuffers[MIRROR_TARGET_COUNT] = {};

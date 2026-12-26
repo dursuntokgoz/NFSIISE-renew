@@ -22,25 +22,56 @@ namespace nfs::glide {
 
 namespace {
 
-const char* vertexPreamble(platform::GlApiKind kind)
+constexpr GLenum GL_RGBA16F_ENUM = 0x881A;
+constexpr GLenum GL_HALF_FLOAT_ENUM = 0x140B;
+constexpr GLenum GL_DEPTH_COMPONENT24_ENUM = 0x81A6;
+constexpr GLenum GL_READ_FRAMEBUFFER_ENUM = 0x8CA8;
+constexpr GLenum GL_DRAW_FRAMEBUFFER_ENUM = 0x8CA9;
+
+std::string vertexPreamble(platform::GlApiKind kind, bool modernGl)
 {
-    return kind == platform::GlApiKind::Es ? "precision mediump float;\n" : "#version 110\n";
+    if (modernGl)
+    {
+        if (kind == platform::GlApiKind::Es)
+        {
+            return "#version 300 es\nprecision highp float;\n#define NFS_MODERN_GL 1\n#define ATTR in\n#define VARY_OUT out\n";
+        }
+        return "#version 330 compatibility\n#define NFS_MODERN_GL 1\n#define ATTR in\n#define VARY_OUT out\n";
+    }
+    if (kind == platform::GlApiKind::Es)
+    {
+        return "precision mediump float;\n#define NFS_MODERN_GL 0\n#define ATTR attribute\n#define VARY_OUT varying\n";
+    }
+    return "#version 110\n#define NFS_MODERN_GL 0\n#define ATTR attribute\n#define VARY_OUT varying\n";
 }
 
-const char* fragmentPreamble(platform::GlApiKind kind)
+std::string fragmentPreamble(platform::GlApiKind kind, bool modernGl)
 {
-    return kind == platform::GlApiKind::Es ? "precision mediump float;\n" : "#version 110\n";
+    if (modernGl)
+    {
+        if (kind == platform::GlApiKind::Es)
+        {
+            return "#version 300 es\nprecision highp float;\n#define NFS_MODERN_GL 1\n#define VARY_IN in\n#define TEX2D texture\nout vec4 nfsFragColor;\n#define FRAG_OUT nfsFragColor\n";
+        }
+        return "#version 330 compatibility\n#define NFS_MODERN_GL 1\n#define VARY_IN in\n#define TEX2D texture\nout vec4 nfsFragColor;\n#define FRAG_OUT nfsFragColor\n";
+    }
+    if (kind == platform::GlApiKind::Es)
+    {
+        return "precision mediump float;\n#define NFS_MODERN_GL 0\n#define VARY_IN varying\n#define TEX2D texture2D\n#define FRAG_OUT gl_FragColor\n";
+    }
+    return "#version 110\n#define NFS_MODERN_GL 0\n#define VARY_IN varying\n#define TEX2D texture2D\n#define FRAG_OUT gl_FragColor\n";
 }
 
 const char* GAME_VERTEX_BODY = R"(
-attribute vec3 aPosition;
-attribute vec4 aColor;
-attribute vec3 aTexCoord;
-attribute float aFog;
+ATTR vec3 aPosition;
+ATTR vec4 aColor;
+ATTR vec3 aTexCoord;
+ATTR float aFog;
 
-varying vec4 vColor;
-varying vec3 vTexCoord;
-varying float vFog;
+VARY_OUT vec4 vColor;
+VARY_OUT vec3 vTexCoord;
+VARY_OUT float vFog;
+VARY_OUT vec2 vNdcPos;
 
 uniform mat4 uMatrix;
 
@@ -49,23 +80,28 @@ void main()
     vColor = aColor;
     vTexCoord = aTexCoord;
     vFog = aFog;
-    gl_Position = uMatrix * vec4(aPosition, 1.0);
+    vec4 clipPos = uMatrix * vec4(aPosition, 1.0);
+    vNdcPos = clipPos.xy;
+    gl_Position = clipPos;
 }
 )";
 
 const char* GAME_FRAGMENT_BODY = R"(
-varying vec4 vColor;
-varying vec3 vTexCoord;
-varying float vFog;
+VARY_IN vec4 vColor;
+VARY_IN vec3 vTexCoord;
+VARY_IN float vFog;
+VARY_IN vec2 vNdcPos;
 
 uniform sampler2D uTextureSampler;
 uniform float uTextureEnabled;
 uniform float uFogEnabled;
 uniform vec3 uFogColor;
+uniform float uEnhancedLighting;
 
 void main()
 {
-    vec4 texel = uTextureEnabled * texture2D(uTextureSampler, vTexCoord.st / vTexCoord.z);
+    vec2 uv = vTexCoord.st / max(vTexCoord.z, 0.000001);
+    vec4 texel = uTextureEnabled * TEX2D(uTextureSampler, uv);
     vec4 result = vColor * ((1.0 - uTextureEnabled) + texel);
 
     if (result.a <= 16.0 / 255.0)
@@ -73,17 +109,72 @@ void main()
         discard;
     }
 
+#if NFS_MODERN_GL
+    /* Next-Gen Per-Pixel 3D Normal, Micro-Bump Relief, Directional Sun Specular,
+     * Fresnel Sky Reflection & Selective HDR Light Emission on real 3D geometry.
+     * Excludes 2D menus/HUD (where uFogEnabled == 0 or oow >= 0.92). */
+    if (uEnhancedLighting > 0.5 && uFogEnabled > 0.5 && vTexCoord.z > 0.0005 && vTexCoord.z < 0.92)
+    {
+        float viewZ = clamp(1.0 / max(vTexCoord.z, 0.0005), 0.5, 4000.0);
+        vec3 viewPos = vec3(vNdcPos.x * viewZ * 0.78, vNdcPos.y * viewZ * 0.585, -viewZ);
+
+        vec3 dpx = dFdx(viewPos);
+        vec3 dpy = dFdy(viewPos);
+        vec3 rawCross = cross(dpx, dpy);
+        float crossLen = length(rawCross);
+        vec3 geoN = crossLen > 0.00001 ? (rawCross / crossLen) : vec3(0.0, 1.0, 0.0);
+        if (dot(geoN, -viewPos) < 0.0)
+        {
+            geoN = -geoN;
+        }
+
+        /* Micro-surface bump perturbation derived from texture luminance gradient. */
+        float texLuma = dot(result.rgb, vec3(0.299, 0.587, 0.114));
+        float nearMask = clamp(1.0 - viewZ / 220.0, 0.0, 1.0);
+        vec3 txDir = length(dpx) > 0.00001 ? normalize(dpx) : vec3(1.0, 0.0, 0.0);
+        vec3 tyDir = length(dpy) > 0.00001 ? normalize(dpy) : vec3(0.0, 1.0, 0.0);
+        vec3 bump = (txDir * dFdx(texLuma) + tyDir * dFdy(texLuma)) * (1.25 * nearMask);
+        vec3 N = normalize(geoN - clamp(bump, vec3(-0.30), vec3(0.30)));
+
+        vec3 V = normalize(-viewPos);
+        vec3 L = normalize(vec3(0.36, 0.78, 0.51));
+        vec3 H = normalize(V + L);
+
+        float NdotL = max(dot(N, L), 0.0);
+        float NdotV = max(dot(N, V), 0.001);
+        float NdotH = max(dot(N, H), 0.0);
+
+        /* Subtle directional relief (deepens shadowed faces, preserves rich contrast). */
+        float relief = mix(0.86, 1.07, NdotL);
+        /* Crisp specular glint on bright/angled surfaces (car paint, chrome, wet road). */
+        float fresnel = pow(1.0 - NdotV, 4.0);
+        float spec = pow(NdotH, 48.0) * (0.14 + 0.28 * smoothstep(0.25, 0.85, texLuma));
+        vec3 skyTint = mix(vec3(0.38, 0.54, 0.76), uFogColor, 0.50);
+
+        result.rgb = result.rgb * relief
+                     + vec3(1.0, 0.96, 0.88) * (spec * nearMask * 0.38)
+                     + skyTint * (fresnel * nearMask * 0.12);
+
+        /* Selective HDR emissive lift for true bright lights (headlights, brake lights, sun glint). */
+        float maxCh = max(result.r, max(result.g, result.b));
+        float minCh = min(result.r, min(result.g, result.b));
+        float sat = (maxCh - minCh) / max(maxCh, 0.001);
+        float lightPeak = smoothstep(0.86, 1.0, maxCh) * (0.40 + 0.60 * sat);
+        result.rgb += result.rgb * (lightPeak * 0.70 * nearMask);
+    }
+#endif
+
     result.rgb = mix(uFogColor, result.rgb, 1.0 - (1.0 - vFog) * uFogEnabled);
 
-    gl_FragColor = result;
+    FRAG_OUT = result;
 }
 )";
 
 const char* DISPLAY_VERTEX_BODY = R"(
-attribute vec2 aPosition;
-attribute vec2 aTexCoord;
+ATTR vec2 aPosition;
+ATTR vec2 aTexCoord;
 
-varying vec2 vTexCoord;
+VARY_OUT vec2 vTexCoord;
 
 void main()
 {
@@ -93,27 +184,27 @@ void main()
 )";
 
 const char* DISPLAY_FRAGMENT_BODY = R"(
-varying vec2 vTexCoord;
+VARY_IN vec2 vTexCoord;
 
 uniform sampler2D uTextureSampler;
 uniform float uGamma;
 
 void main()
 {
-    vec4 texel = texture2D(uTextureSampler, vTexCoord);
-    texel.rgb = pow(texel.rgb, vec3(1.0 / uGamma));
-    gl_FragColor = texel;
+    vec4 texel = TEX2D(uTextureSampler, vTexCoord);
+    texel.rgb = pow(max(texel.rgb, vec3(0.0)), vec3(1.0 / max(uGamma, 0.01)));
+    FRAG_OUT = texel;
 }
 )";
 
 const char* OVERLAY_VERTEX_BODY = R"(
-attribute vec2 aPosition;
-attribute vec2 aTexCoord;
-attribute vec4 aColor;
+ATTR vec2 aPosition;
+ATTR vec2 aTexCoord;
+ATTR vec4 aColor;
 
-varying vec2 vTexCoord;
-varying vec2 vScreenCoord;
-varying vec4 vColor;
+VARY_OUT vec2 vTexCoord;
+VARY_OUT vec2 vScreenCoord;
+VARY_OUT vec4 vColor;
 
 void main()
 {
@@ -126,9 +217,9 @@ void main()
 )";
 
 const char* OVERLAY_FRAGMENT_BODY = R"(
-varying vec2 vTexCoord;
-varying vec2 vScreenCoord;
-varying vec4 vColor;
+VARY_IN vec2 vTexCoord;
+VARY_IN vec2 vScreenCoord;
+VARY_IN vec4 vColor;
 
 uniform sampler2D uTextureSampler;
 uniform sampler2D uMirrorSampler;
@@ -137,19 +228,19 @@ uniform float uMirrorMode;
 
 void main()
 {
-    vec4 texel = texture2D(uTextureSampler, vTexCoord);
+    vec4 texel = TEX2D(uTextureSampler, vTexCoord);
     if (uMirrorMode > 0.5)
     {
         if (texel.a <= 0.001)
         {
-            gl_FragColor = vec4(texture2D(uMirrorSampler, vScreenCoord).rgb, 1.0);
+            FRAG_OUT = vec4(TEX2D(uMirrorSampler, vScreenCoord).rgb, 1.0);
             return;
         }
         if (texel.a < 0.99)
         {
             discard;
         }
-        gl_FragColor = vColor * texel;
+        FRAG_OUT = vColor * texel;
         return;
     }
 
@@ -158,7 +249,7 @@ void main()
     {
         discard;
     }
-    gl_FragColor = result;
+    FRAG_OUT = result;
 }
 )";
 
@@ -220,24 +311,41 @@ bool GlBackend::initialize(std::string& error)
         return true;
     }
 
+    m_modernGl = m_api->majorVersion >= 3;
     m_activeTextureUnit = TEXTURE_UNIT;
     m_boundTexture[0] = 0;
     m_boundTexture[1] = 0;
     const auto* version = reinterpret_cast<const char*>(m_api->getString(GL_VERSION));
     const auto* renderer = reinterpret_cast<const char*>(m_api->getString(GL_RENDERER));
     std::printf(
-        "video: %s %d.%d (%s / %s, AF: %.0fx)\n",
+        "video: %s %d.%d (%s / %s, AF: %.0fx, MSAA: %dx, HDR: %s)\n",
         m_kind == platform::GlApiKind::Es ? "OpenGL ES" : "OpenGL",
         m_api->majorVersion,
         m_api->minorVersion,
         renderer != nullptr ? renderer : "?",
         version != nullptr ? version : "?",
-        m_api->hasAnisotropy ? m_api->maxAnisotropy : 1.0F);
+        m_api->hasAnisotropy ? m_api->maxAnisotropy : 1.0F,
+        m_api->hasMsaa ? m_api->maxSamples : 0,
+        m_api->hasFloatTextures ? "RGBA16F" : "RGBA8");
 
     if (!createPrograms(error))
     {
-        std::fprintf(stderr, "video: shader setup failed (GL error 0x%04X)\n", static_cast<unsigned>(m_api->getError()));
-        return false;
+        if (m_modernGl)
+        {
+            std::fprintf(stderr, "video: modern GLSL 330/300es shaders failed (%s), falling back to legacy shaders\n", error.c_str());
+            m_modernGl = false;
+            error.clear();
+            if (!createPrograms(error))
+            {
+                std::fprintf(stderr, "video: shader setup failed (GL error 0x%04X)\n", static_cast<unsigned>(m_api->getError()));
+                return false;
+            }
+        }
+        else
+        {
+            std::fprintf(stderr, "video: shader setup failed (GL error 0x%04X)\n", static_cast<unsigned>(m_api->getError()));
+            return false;
+        }
     }
 
     std::string postError;
@@ -414,8 +522,8 @@ bool GlBackend::linkProgram(GLuint vertexShader, GLuint fragmentShader, GLuint& 
 
 bool GlBackend::createPrograms(std::string& error)
 {
-    const std::string vertexPreambleText = vertexPreamble(m_kind);
-    const std::string fragmentPreambleText = fragmentPreamble(m_kind);
+    const std::string vertexPreambleText = vertexPreamble(m_kind, m_modernGl);
+    const std::string fragmentPreambleText = fragmentPreamble(m_kind, m_modernGl);
 
     if (!compileShader(GL_VERTEX_SHADER, vertexPreambleText + GAME_VERTEX_BODY, m_gameVertexShader, error))
     {
@@ -438,6 +546,7 @@ bool GlBackend::createPrograms(std::string& error)
     m_gameTextureEnabled = m_api->getUniformLocation(m_gameProgram, "uTextureEnabled");
     m_gameFogEnabled = m_api->getUniformLocation(m_gameProgram, "uFogEnabled");
     m_gameFogColor = m_api->getUniformLocation(m_gameProgram, "uFogColor");
+    m_gameEnhancedLighting = m_api->getUniformLocation(m_gameProgram, "uEnhancedLighting");
 
     if (!compileShader(GL_VERTEX_SHADER, vertexPreambleText + DISPLAY_VERTEX_BODY, m_displayVertexShader, error))
     {
@@ -461,6 +570,10 @@ bool GlBackend::createPrograms(std::string& error)
     m_api->uniform1f(m_gameTextureEnabled, 0.0F);
     m_api->uniform1f(m_gameFogEnabled, 0.0F);
     m_api->uniform3f(m_gameFogColor, 0.0F, 0.0F, 0.0F);
+    if (m_gameEnhancedLighting >= 0)
+    {
+        m_api->uniform1f(m_gameEnhancedLighting, 0.0F);
+    }
 
     m_api->useProgram(m_displayProgram);
     m_api->uniform1i(m_api->getUniformLocation(m_displayProgram, "uTextureSampler"), TEXTURE_UNIT);
@@ -565,6 +678,29 @@ void GlBackend::destroyMirrorTargets()
 void GlBackend::destroyTarget()
 {
     destroyMirrorTargets();
+    if (m_msaaDepthBuffer != 0)
+    {
+        m_api->deleteRenderbuffers(1, &m_msaaDepthBuffer);
+        m_msaaDepthBuffer = 0;
+    }
+    if (m_msaaColorBuffer != 0)
+    {
+        m_api->deleteRenderbuffers(1, &m_msaaColorBuffer);
+        m_msaaColorBuffer = 0;
+    }
+    if (m_msaaFramebuffer != 0)
+    {
+        m_api->deleteFramebuffers(1, &m_msaaFramebuffer);
+        m_msaaFramebuffer = 0;
+    }
+    m_activeMsaaSamples = 0;
+    m_hdrTarget = false;
+
+    if (m_depthTexture != 0)
+    {
+        m_api->deleteTextures(1, &m_depthTexture);
+        m_depthTexture = 0;
+    }
     if (m_depthBuffer != 0)
     {
         m_api->deleteRenderbuffers(1, &m_depthBuffer);
@@ -593,13 +729,39 @@ bool GlBackend::checkTarget()
     return m_api->checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
+GLuint GlBackend::mainFramebuffer() const
+{
+    return m_msaaFramebuffer != 0 ? m_msaaFramebuffer : m_framebuffer;
+}
+
 GLuint GlBackend::activeFramebuffer() const
 {
     if (m_activeTarget <= 0 || m_activeTarget > MIRROR_TARGET_COUNT)
     {
-        return m_framebuffer;
+        return mainFramebuffer();
     }
     return m_mirrorFramebuffers[m_activeTarget - 1];
+}
+
+void GlBackend::resolveMsaaTarget()
+{
+    if (m_msaaFramebuffer == 0 || m_framebuffer == 0 || m_targetHeight <= 0 || m_api->blitFramebuffer == nullptr)
+    {
+        return;
+    }
+
+    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
+    /* glBlitFramebuffer respects GL_SCISSOR_TEST; disable it so the full frame resolves. */
+    m_api->disable(GL_SCISSOR_TEST);
+    m_api->bindFramebuffer(GL_READ_FRAMEBUFFER_ENUM, m_msaaFramebuffer);
+    m_api->bindFramebuffer(GL_DRAW_FRAMEBUFFER_ENUM, m_framebuffer);
+    m_api->blitFramebuffer(0, 0, targetWidth, m_targetHeight, 0, 0, targetWidth, m_targetHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (m_depthTexture != 0)
+    {
+        m_api->blitFramebuffer(0, 0, targetWidth, m_targetHeight, 0, 0, targetWidth, m_targetHeight, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    }
+    m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    m_api->enable(GL_SCISSOR_TEST);
 }
 
 bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
@@ -612,8 +774,8 @@ bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
         m_api->genTextures(1, &m_mirrorColorTextures[index]);
         bindTextureId(m_mirrorColorTextures[index]);
         m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
         m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         m_api->framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_mirrorColorTextures[index], 0);
@@ -621,13 +783,13 @@ bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
 
         m_api->genRenderbuffers(1, &m_mirrorDepthBuffers[index]);
         m_api->bindRenderbuffer(GL_RENDERBUFFER, m_mirrorDepthBuffers[index]);
-        if (m_kind == platform::GlApiKind::Es)
+        if (m_kind == platform::GlApiKind::Es && !m_modernGl)
         {
             m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
         }
         else
         {
-            m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+            m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_ENUM, width, height);
         }
         m_api->framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_mirrorDepthBuffers[index]);
         m_api->bindRenderbuffer(GL_RENDERBUFFER, 0);
@@ -636,11 +798,11 @@ bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
         {
             std::fprintf(stderr, "video: incomplete mirror framebuffer at %dx%d\n", width, height);
             destroyMirrorTargets();
-            m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+            m_api->bindFramebuffer(GL_FRAMEBUFFER, mainFramebuffer());
             return false;
         }
     }
-    m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    m_api->bindFramebuffer(GL_FRAMEBUFFER, mainFramebuffer());
     return true;
 }
 
@@ -651,41 +813,149 @@ void GlBackend::recreateTarget(int height)
     const std::int32_t width = height * 4 / 3;
     m_targetHeight = height;
 
+    const bool enhanced = useEnhancedGraphics();
+    const GLint magFilter = (enhanced || nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480)
+                                ? GL_LINEAR
+                                : GL_NEAREST;
+
     m_api->genFramebuffers(1, &m_framebuffer);
     m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
 
     m_api->genTextures(1, &m_colorTexture);
     bindTextureId(m_colorTexture);
-    m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    const GLint magFilter = nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480
-                                ? GL_LINEAR
-                                : GL_NEAREST;
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, magFilter);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    m_api->framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_colorTexture, 0);
+
+    /* Prefer GL_RGBA16F HDR color texture in enhanced/remaster mode, fall back to GL_RGBA8. */
+    bool colorOk = false;
+    if (enhanced && m_api->hasFloatTextures)
+    {
+        m_api->texImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(GL_RGBA16F_ENUM), width, height, 0, GL_RGBA, GL_HALF_FLOAT_ENUM, nullptr);
+        m_api->framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_colorTexture, 0);
+        if (checkTarget())
+        {
+            colorOk = true;
+            m_hdrTarget = true;
+        }
+    }
+    if (!colorOk)
+    {
+        m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        m_api->framebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_colorTexture, 0);
+        m_hdrTarget = false;
+    }
     bindTextureId(0);
 
-    m_api->genRenderbuffers(1, &m_depthBuffer);
-    m_api->bindRenderbuffer(GL_RENDERBUFFER, m_depthBuffer);
-    if (m_kind == platform::GlApiKind::Es)
+    /* Attach a readable GL_DEPTH_COMPONENT24 depth texture for SSAO/SSR when supported. */
+    bool depthAttached = false;
+    if (enhanced && m_api->hasDepthTexture)
     {
-        m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+        m_api->genTextures(1, &m_depthTexture);
+        bindTextureId(m_depthTexture);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        m_api->texImage2D(
+            GL_TEXTURE_2D,
+            0,
+            static_cast<GLint>(GL_DEPTH_COMPONENT24_ENUM),
+            width,
+            height,
+            0,
+            GL_DEPTH_COMPONENT,
+            GL_UNSIGNED_INT,
+            nullptr);
+        m_api->framebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, m_depthTexture, 0);
+        bindTextureId(0);
+
+        if (checkTarget())
+        {
+            depthAttached = true;
+        }
+        else
+        {
+            m_api->framebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0);
+            m_api->deleteTextures(1, &m_depthTexture);
+            m_depthTexture = 0;
+        }
     }
-    else
+
+    if (!depthAttached)
     {
-        m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, width, height);
+        m_api->genRenderbuffers(1, &m_depthBuffer);
+        m_api->bindRenderbuffer(GL_RENDERBUFFER, m_depthBuffer);
+        if (m_kind == platform::GlApiKind::Es && !m_modernGl)
+        {
+            m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT16, width, height);
+        }
+        else
+        {
+            m_api->renderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24_ENUM, width, height);
+        }
+        m_api->framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthBuffer);
+        m_api->bindRenderbuffer(GL_RENDERBUFFER, 0);
     }
-    m_api->framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_depthBuffer);
-    m_api->bindRenderbuffer(GL_RENDERBUFFER, 0);
 
     if (!checkTarget())
     {
-        std::fprintf(stderr, "video: incomplete framebuffer at %dx%d\n", width, height);
-        destroyTarget();
-        return;
+        /* Final safety fallback: downgrade color texture from HDR16F to RGBA8 and retry. */
+        if (m_hdrTarget)
+        {
+            bindTextureId(m_colorTexture);
+            m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+            bindTextureId(0);
+            m_hdrTarget = false;
+        }
+        if (!checkTarget())
+        {
+            std::fprintf(stderr, "video: incomplete framebuffer at %dx%d\n", width, height);
+            destroyTarget();
+            return;
+        }
     }
+
+    /* Optional Hardware MSAA render target (resolved into m_framebuffer before post-processing). */
+    const int requestedMsaa = enhanced ? nfs::app::config().graphics.msaa : 0;
+    if (requestedMsaa >= 2 && m_api->hasMsaa && m_api->renderbufferStorageMultisample != nullptr)
+    {
+        constexpr GLenum GL_RGBA8_ENUM = 0x8058;
+        const int samples = std::min(requestedMsaa, m_api->maxSamples);
+        const GLenum colorFmt = m_hdrTarget ? GL_RGBA16F_ENUM : GL_RGBA8_ENUM;
+
+        m_api->genFramebuffers(1, &m_msaaFramebuffer);
+        m_api->bindFramebuffer(GL_FRAMEBUFFER, m_msaaFramebuffer);
+
+        m_api->genRenderbuffers(1, &m_msaaColorBuffer);
+        m_api->bindRenderbuffer(GL_RENDERBUFFER, m_msaaColorBuffer);
+        m_api->renderbufferStorageMultisample(GL_RENDERBUFFER, samples, colorFmt, width, height);
+        m_api->framebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, m_msaaColorBuffer);
+
+        m_api->genRenderbuffers(1, &m_msaaDepthBuffer);
+        m_api->bindRenderbuffer(GL_RENDERBUFFER, m_msaaDepthBuffer);
+        m_api->renderbufferStorageMultisample(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT24_ENUM, width, height);
+        m_api->framebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_msaaDepthBuffer);
+        m_api->bindRenderbuffer(GL_RENDERBUFFER, 0);
+
+        if (m_api->checkFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        {
+            m_activeMsaaSamples = samples;
+        }
+        else
+        {
+            m_api->deleteRenderbuffers(1, &m_msaaDepthBuffer);
+            m_api->deleteRenderbuffers(1, &m_msaaColorBuffer);
+            m_api->deleteFramebuffers(1, &m_msaaFramebuffer);
+            m_msaaDepthBuffer = 0;
+            m_msaaColorBuffer = 0;
+            m_msaaFramebuffer = 0;
+            m_activeMsaaSamples = 0;
+        }
+        m_api->bindFramebuffer(GL_FRAMEBUFFER, mainFramebuffer());
+    }
+
     if (!createMirrorTargets(width, height))
     {
         destroyTarget();
@@ -836,6 +1106,15 @@ void GlBackend::bindGameProgram()
     m_api->enable(GL_BLEND);
     m_api->blendFunc(GL_SRC_ALPHA, m_blendDestination);
     m_api->depthMask(m_depthMask ? GL_TRUE : GL_FALSE);
+
+    if (m_gameEnhancedLighting >= 0)
+    {
+        const bool enableLighting = m_modernGl &&
+                                    useEnhancedGraphics() &&
+                                    nfs::app::config().graphics.perPixelLighting &&
+                                    nfs::remaster::sceneBridge().snapshot().inRace;
+        m_api->uniform1f(m_gameEnhancedLighting, enableLighting ? 1.0F : 0.0F);
+    }
 
     if (m_displayPosition >= 0)
     {
@@ -1024,6 +1303,7 @@ bool GlBackend::swap()
     const DisplayRect display = displayRectForMode(width, height, nfs::app::g_displayMode);
 
     renderRemasterIfNeeded();
+    resolveMsaaTarget();
 
     if (useEnhancedGraphics() && m_postProcess.ready() && m_targetHeight > 0)
     {
@@ -1060,6 +1340,13 @@ bool GlBackend::swap()
 
         PostProcessSettings settings;
         settings.enabled = true;
+        settings.inRace = liveScene.inRace;
+        settings.rainEnabled = liveScene.environment.rainEnabled;
+        settings.nightMode = liveScene.environment.nightMode;
+        settings.ssao = gfx.ssao;
+        settings.ssaoIntensity = gfx.ssaoIntensity;
+        settings.ssr = gfx.ssr;
+        settings.ssrIntensity = gfx.ssrIntensity;
         settings.fxaa = gfx.fxaa;
         settings.bloom = gfx.bloom;
         settings.bloomIntensity = gfx.bloomIntensity;
@@ -1068,12 +1355,14 @@ bool GlBackend::swap()
         settings.motionBlur = gfx.motionBlur;
         settings.motionBlurIntensity = gfx.motionBlurIntensity;
         settings.speedFactor = speedFactor;
+        settings.exposure = gfx.exposure;
         settings.toneMappingMode = gfx.toneMapping == "reinhard" ? 2 : (gfx.toneMapping == "aces" ? 1 : 0);
         settings.gamma = m_gamma;
 
         const std::int32_t targetWidth = m_targetHeight * 4 / 3;
         m_postProcess.execute(
             m_colorTexture,
+            m_depthTexture,
             targetWidth,
             m_targetHeight,
             display.x,
@@ -1173,7 +1462,7 @@ void GlBackend::renderRemasterIfNeeded()
     }
 
     const std::int32_t targetWidth = m_targetHeight * 4 / 3;
-    m_pbrRenderer.renderScene(scene, m_framebuffer, targetWidth, m_targetHeight);
+    m_pbrRenderer.renderScene(scene, mainFramebuffer(), targetWidth, m_targetHeight);
     m_remasterRenderedThisFrame = true;
     m_currentProgram = 0;
     m_activeTextureUnit = TEXTURE_UNIT;
@@ -1497,7 +1786,7 @@ void GlBackend::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices
         setActiveTextureUnit(TEXTURE_UNIT);
     }
 
-    m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
+    m_api->bindFramebuffer(GL_FRAMEBUFFER, mainFramebuffer());
     m_api->useProgram(m_overlayProgram);
     m_currentProgram = m_overlayProgram;
     m_gameVertexSource = nullptr;

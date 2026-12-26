@@ -355,14 +355,21 @@ toml::table configTable(const Config& config)
     graphics.insert_or_assign("bloom", config.graphics.bloom);
     graphics.insert_or_assign("bloom_intensity", static_cast<double>(config.graphics.bloomIntensity));
     graphics.insert_or_assign("dump_textures", config.graphics.dumpTextures);
+    graphics.insert_or_assign("exposure", static_cast<double>(config.graphics.exposure));
     graphics.insert_or_assign("fxaa", config.graphics.fxaa);
     graphics.insert_or_assign("hd_textures", config.graphics.hdTextures);
     graphics.insert_or_assign("motion_blur", config.graphics.motionBlur);
     graphics.insert_or_assign("motion_blur_intensity", static_cast<double>(config.graphics.motionBlurIntensity));
+    graphics.insert_or_assign("msaa", static_cast<std::int64_t>(config.graphics.msaa));
+    graphics.insert_or_assign("per_pixel_lighting", config.graphics.perPixelLighting);
     graphics.insert_or_assign("render_mode", config.graphics.renderMode);
     graphics.insert_or_assign("render_scale", static_cast<double>(config.graphics.renderScale));
     graphics.insert_or_assign("sharpen", config.graphics.sharpen);
     graphics.insert_or_assign("sharpen_intensity", static_cast<double>(config.graphics.sharpenIntensity));
+    graphics.insert_or_assign("ssao", config.graphics.ssao);
+    graphics.insert_or_assign("ssao_intensity", static_cast<double>(config.graphics.ssaoIntensity));
+    graphics.insert_or_assign("ssr", config.graphics.ssr);
+    graphics.insert_or_assign("ssr_intensity", static_cast<double>(config.graphics.ssrIntensity));
     graphics.insert_or_assign("tone_mapping", config.graphics.toneMapping);
     root.insert_or_assign("graphics", std::move(graphics));
 
@@ -457,7 +464,7 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
         warnUnknownKeys(
             *graphics,
             "graphics",
-            {"render_mode", "render_scale", "fxaa", "bloom", "bloom_intensity", "sharpen", "sharpen_intensity", "motion_blur", "motion_blur_intensity", "tone_mapping", "anisotropy", "hd_textures", "dump_textures"},
+            {"render_mode", "render_scale", "msaa", "per_pixel_lighting", "ssao", "ssao_intensity", "ssr", "ssr_intensity", "fxaa", "bloom", "bloom_intensity", "sharpen", "sharpen_intensity", "motion_blur", "motion_blur_intensity", "exposure", "tone_mapping", "anisotropy", "hd_textures", "dump_textures"},
             warnings);
 
         const std::string defaultMode = config.graphics.renderMode;
@@ -471,6 +478,24 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
         }
 
         config.graphics.renderScale = readFloatRange(*graphics, "render_scale", config.graphics.renderScale, 1.0F, 2.0F, "graphics", warnings);
+
+        const int defaultMsaa = config.graphics.msaa;
+        const int parsedMsaa = static_cast<int>(readIntRange(*graphics, "msaa", defaultMsaa, 0, 8, "graphics", warnings));
+        if (parsedMsaa == 0 || parsedMsaa == 2 || parsedMsaa == 4 || parsedMsaa == 8)
+        {
+            config.graphics.msaa = parsedMsaa;
+        }
+        else
+        {
+            warn(warnings, "graphics.msaa: expected 0, 2, 4 or 8");
+            config.graphics.msaa = defaultMsaa;
+        }
+
+        config.graphics.perPixelLighting = readBool(*graphics, "per_pixel_lighting", config.graphics.perPixelLighting, "graphics", warnings);
+        config.graphics.ssao = readBool(*graphics, "ssao", config.graphics.ssao, "graphics", warnings);
+        config.graphics.ssaoIntensity = readFloatRange(*graphics, "ssao_intensity", config.graphics.ssaoIntensity, 0.0F, 1.0F, "graphics", warnings);
+        config.graphics.ssr = readBool(*graphics, "ssr", config.graphics.ssr, "graphics", warnings);
+        config.graphics.ssrIntensity = readFloatRange(*graphics, "ssr_intensity", config.graphics.ssrIntensity, 0.0F, 1.0F, "graphics", warnings);
         config.graphics.fxaa = readBool(*graphics, "fxaa", config.graphics.fxaa, "graphics", warnings);
         config.graphics.bloom = readBool(*graphics, "bloom", config.graphics.bloom, "graphics", warnings);
         config.graphics.bloomIntensity = readFloatRange(*graphics, "bloom_intensity", config.graphics.bloomIntensity, 0.0F, 1.0F, "graphics", warnings);
@@ -478,6 +503,7 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
         config.graphics.sharpenIntensity = readFloatRange(*graphics, "sharpen_intensity", config.graphics.sharpenIntensity, 0.0F, 1.0F, "graphics", warnings);
         config.graphics.motionBlur = readBool(*graphics, "motion_blur", config.graphics.motionBlur, "graphics", warnings);
         config.graphics.motionBlurIntensity = readFloatRange(*graphics, "motion_blur_intensity", config.graphics.motionBlurIntensity, 0.0F, 1.0F, "graphics", warnings);
+        config.graphics.exposure = readFloatRange(*graphics, "exposure", config.graphics.exposure, 0.5F, 1.8F, "graphics", warnings);
 
         const std::string defaultToneMapping = config.graphics.toneMapping;
         config.graphics.toneMapping = readString(*graphics, "tone_mapping", config.graphics.toneMapping, "graphics", warnings);

@@ -129,7 +129,16 @@ bool GlApi::load(std::string& error)
     NFS_LOAD_GL_OPTIONAL(deleteVertexArrays, "glDeleteVertexArrays");
     NFS_LOAD_GL_OPTIONAL(bindVertexArray, "glBindVertexArray");
 
+    NFS_LOAD_GL_OPTIONAL(renderbufferStorageMultisample, "glRenderbufferStorageMultisample");
+    if (renderbufferStorageMultisample == nullptr)
+    {
+        NFS_LOAD_GL_OPTIONAL(renderbufferStorageMultisample, "glRenderbufferStorageMultisampleEXT");
+    }
     NFS_LOAD_GL_OPTIONAL(blitFramebuffer, "glBlitFramebuffer");
+    if (blitFramebuffer == nullptr)
+    {
+        NFS_LOAD_GL_OPTIONAL(blitFramebuffer, "glBlitFramebufferEXT");
+    }
     NFS_LOAD_GL_OPTIONAL(drawBuffers, "glDrawBuffers");
 
 #undef NFS_LOAD_GL_OPTIONAL
@@ -174,6 +183,23 @@ bool GlApi::load(std::string& error)
     hasMipmapGeneration = generateMipmap != nullptr;
     hasVao = genVertexArrays != nullptr && deleteVertexArrays != nullptr && bindVertexArray != nullptr;
     hasFloatTextures = majorVersion >= 3;
+    hasDepthTexture = majorVersion >= 3 ||
+                      SDL_GL_ExtensionSupported("GL_ARB_depth_texture") ||
+                      SDL_GL_ExtensionSupported("GL_OES_depth_texture");
+
+    maxSamples = 0;
+    hasMsaa = false;
+    if (renderbufferStorageMultisample != nullptr && blitFramebuffer != nullptr && getIntegerv != nullptr)
+    {
+        constexpr GLenum MAX_SAMPLES_PNAME = 0x8D57;
+        GLint queriedSamples = 0;
+        getIntegerv(MAX_SAMPLES_PNAME, &queriedSamples);
+        if (queriedSamples >= 2)
+        {
+            maxSamples = static_cast<int>(queriedSamples);
+            hasMsaa = true;
+        }
+    }
 
     hasAnisotropy = false;
     maxAnisotropy = 1.0F;

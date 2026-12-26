@@ -96,16 +96,20 @@ struct GlApi
     void (APIENTRY* deleteVertexArrays)(GLsizei count, const GLuint* arrays) = nullptr;
     void (APIENTRY* bindVertexArray)(GLuint array) = nullptr;
 
+    void (APIENTRY* renderbufferStorageMultisample)(GLenum target, GLsizei samples, GLenum internalFormat, GLsizei width, GLsizei height) = nullptr;
     void (APIENTRY* blitFramebuffer)(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter) = nullptr;
     void (APIENTRY* drawBuffers)(GLsizei count, const GLenum* bufs) = nullptr;
 
     /* Detected runtime capabilities (populated by load()). */
     int majorVersion = 2;
     int minorVersion = 0;
+    int maxSamples = 0;
     bool hasMipmapGeneration = false;
     bool hasAnisotropy = false;
     float maxAnisotropy = 1.0F;
     bool hasFloatTextures = false;
+    bool hasDepthTexture = false;
+    bool hasMsaa = false;
     bool hasVao = false;
 
     bool load(std::string& error);

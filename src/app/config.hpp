@@ -19,13 +19,20 @@ struct GraphicsConfig
 {
     std::string renderMode = "enhanced"; /* "classic", "enhanced", or "remaster" */
     float renderScale = 1.0F;            /* 1.0 .. 2.0 */
+    int msaa = 4;                        /* 0, 2, 4, or 8 */
+    bool perPixelLighting = true;        /* GL 3.3 / GLES 3.0 per-pixel 3D normals, micro-bump & specular */
+    bool ssao = true;                    /* Depth-buffer Screen-Space Ambient Occlusion */
+    float ssaoIntensity = 0.55F;         /* 0.0 .. 1.0 */
+    bool ssr = true;                     /* Depth-aware Screen-Space Road Reflections */
+    float ssrIntensity = 0.35F;          /* 0.0 .. 1.0 */
     bool fxaa = true;
     bool bloom = true;
-    float bloomIntensity = 0.30F;        /* 0.0 .. 1.0 */
+    float bloomIntensity = 0.22F;        /* 0.0 .. 1.0 (linear HDR glow) */
     bool sharpen = true;
-    float sharpenIntensity = 0.30F;      /* 0.0 .. 1.0 */
+    float sharpenIntensity = 0.22F;      /* 0.0 .. 1.0 */
     bool motionBlur = true;
-    float motionBlurIntensity = 0.35F;   /* 0.0 .. 1.0 */
+    float motionBlurIntensity = 0.28F;   /* 0.0 .. 1.0 */
+    float exposure = 0.95F;              /* 0.5 .. 1.8 linear filmic exposure */
     std::string toneMapping = "aces";    /* "none", "aces", or "reinhard" */
     int anisotropy = 8;                  /* 1, 2, 4, 8, or 16 */
     bool hdTextures = true;

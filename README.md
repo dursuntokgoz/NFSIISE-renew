@@ -107,13 +107,20 @@ There are no command-line or environment-variable configuration overrides.
 [graphics]
 render_mode = "enhanced"      # "classic" | "enhanced" | "remaster"
 render_scale = 1.0            # 1.0 .. 2.0 internal supersampling
+msaa = 4                      # 0, 2, 4 or 8 hardware MSAA (GL 3.3 / GLES 3.0)
+per_pixel_lighting = true     # 3D per-pixel normals, micro-bump, sun specular & Fresnel sky sheen
+ssao = true                   # real-time depth-buffer Screen-Space Ambient Occlusion
+ssao_intensity = 0.55         # 0.0 .. 1.0
+ssr = true                    # real-time depth-aware Screen-Space Road Reflections
+ssr_intensity = 0.35          # 0.0 .. 1.0
 fxaa = true                   # screen-space anti-aliasing
-bloom = true                  # bright-pass Gaussian bloom
-bloom_intensity = 0.30        # 0.0 .. 1.0
+bloom = true                  # 3-level progressive linear HDR bloom (bright lights only)
+bloom_intensity = 0.22        # 0.0 .. 1.0
 sharpen = true                # contrast-adaptive sharpening (CAS)
-sharpen_intensity = 0.30      # 0.0 .. 1.0
+sharpen_intensity = 0.22      # 0.0 .. 1.0
 motion_blur = true            # speed-reactive radial motion blur
-motion_blur_intensity = 0.35  # 0.0 .. 1.0
+motion_blur_intensity = 0.28  # 0.0 .. 1.0
+exposure = 0.95               # 0.5 .. 1.8 calibrated linear filmic exposure
 tone_mapping = "aces"         # "none" | "aces" | "reinhard"
 anisotropy = 8                # 1, 2, 4, 8 or 16
 hd_textures = true            # load textures/<64-bit-hash>.png replacements
@@ -121,7 +128,7 @@ dump_textures = false         # export original textures to textures/dump/<hash>
 ```
 
 - **`classic`**: Preserves the original single-pass OpenGL 2.0 / GLES 2.0 look.
-- **`enhanced`** *(default)*: Enables multi-pass post-processing (FXAA, Bloom, CAS sharpening, speed-reactive radial motion blur, ACES/Reinhard tone mapping, supersampling), mipmapping with anisotropic filtering and negative LOD bias, and HD PNG texture replacement.
+- **`enhanced`** *(default)*: Enables the Next-Gen OpenGL 3.3 / GLES 3.0 pipeline on the real game — Hardware 4x MSAA + `RGBA16F` HDR framebuffer, per-pixel 3D normal/micro-bump/specular/Fresnel lighting, depth-buffer SSAO contact shadows, depth-aware Screen-Space Road Reflections (SSR), 3-level progressive linear HDR bloom, calibrated linear-space ACES filmic tone mapping (deep contrast, zero CRT washout), speed-reactive radial motion blur, CAS sharpening, anisotropic filtering with negative LOD bias, and HD PNG texture packs. Menus stay razor-sharp and true-to-color.
 - **`remaster`**: Activates the hybrid 3D PBR render engine (`src/remaster/`) during races (Cook-Torrance GGX + clearcoat metallic car paint, procedural IBL sky reflections, real-time directional PCF shadow mapping, animated steering/spinning wheels, dynamic headlights and brake lights, and wet-asphalt rain reflections) while compositing the original 2D HUD, menus, and cockpit on top.
 
 ### HD Texture Packs & Modern 3D Models (`.glb`)

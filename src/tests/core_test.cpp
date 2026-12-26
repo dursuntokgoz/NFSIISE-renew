@@ -2152,6 +2152,12 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
         "[graphics]\n"
         "render_mode = \"remaster\"\n"
         "render_scale = 1.5\n"
+        "msaa = 8\n"
+        "per_pixel_lighting = false\n"
+        "ssao = false\n"
+        "ssao_intensity = 0.70\n"
+        "ssr = true\n"
+        "ssr_intensity = 0.60\n"
         "fxaa = false\n"
         "bloom = true\n"
         "bloom_intensity = 0.65\n"
@@ -2159,6 +2165,7 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
         "sharpen_intensity = 0.55\n"
         "motion_blur = true\n"
         "motion_blur_intensity = 0.75\n"
+        "exposure = 1.25\n"
         "tone_mapping = \"reinhard\"\n"
         "anisotropy = 16\n"
         "hd_textures = false\n"
@@ -2167,6 +2174,12 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
     EXPECT_TRUE(warnings.empty());
     EXPECT_EQ(parsed.graphics.renderMode, "remaster");
     EXPECT_NEAR(parsed.graphics.renderScale, 1.5F, 0.001F);
+    EXPECT_EQ(parsed.graphics.msaa, 8);
+    EXPECT_FALSE(parsed.graphics.perPixelLighting);
+    EXPECT_FALSE(parsed.graphics.ssao);
+    EXPECT_NEAR(parsed.graphics.ssaoIntensity, 0.70F, 0.001F);
+    EXPECT_TRUE(parsed.graphics.ssr);
+    EXPECT_NEAR(parsed.graphics.ssrIntensity, 0.60F, 0.001F);
     EXPECT_FALSE(parsed.graphics.fxaa);
     EXPECT_TRUE(parsed.graphics.bloom);
     EXPECT_NEAR(parsed.graphics.bloomIntensity, 0.65F, 0.001F);
@@ -2174,6 +2187,7 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
     EXPECT_NEAR(parsed.graphics.sharpenIntensity, 0.55F, 0.001F);
     EXPECT_TRUE(parsed.graphics.motionBlur);
     EXPECT_NEAR(parsed.graphics.motionBlurIntensity, 0.75F, 0.001F);
+    EXPECT_NEAR(parsed.graphics.exposure, 1.25F, 0.001F);
     EXPECT_EQ(parsed.graphics.toneMapping, "reinhard");
     EXPECT_EQ(parsed.graphics.anisotropy, 16);
     EXPECT_FALSE(parsed.graphics.hdTextures);
@@ -2184,12 +2198,16 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
         "[graphics]\n"
         "render_mode = \"bogus\"\n"
         "render_scale = 5.0\n"
+        "msaa = 3\n"
+        "exposure = 9.0\n"
         "tone_mapping = \"invalid\"\n"
         "anisotropy = 3\n";
     const nfs::app::Config fallback = nfs::app::parseConfig(invalidText, invalidWarnings);
-    EXPECT_EQ(invalidWarnings.size(), 4u);
+    EXPECT_EQ(invalidWarnings.size(), 6u);
     EXPECT_EQ(fallback.graphics.renderMode, "enhanced");
     EXPECT_NEAR(fallback.graphics.renderScale, 1.0F, 0.001F);
+    EXPECT_EQ(fallback.graphics.msaa, 4);
+    EXPECT_NEAR(fallback.graphics.exposure, 0.95F, 0.001F);
     EXPECT_EQ(fallback.graphics.toneMapping, "aces");
     EXPECT_EQ(fallback.graphics.anisotropy, 8);
 }
