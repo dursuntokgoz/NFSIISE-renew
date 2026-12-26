@@ -61,9 +61,9 @@ static_assert(offsetof(GrTexInfo, width) == 0x14);
 static_assert(offsetof(GrTexInfo, height) == 0x18);
 
 /* The wrapper keeps texture memory in host RAM instead of emulating the
- * original 2 MiB Voodoo texture heap. Native, non-resampled shapes need more
- * room for the largest HUD and track textures. */
-constexpr std::uint32_t TEXTURE_MEMORY_SIZE = 0x800000;
+ * original 2 MiB Voodoo texture heap. 16 MiB gives ample headroom for native
+ * non-resampled shapes, HD texture packs, and crowded grids. */
+constexpr std::uint32_t TEXTURE_MEMORY_SIZE = 0x1000000;
 constexpr std::uint32_t MAX_TEXTURE_DIMENSION = 2048;
 
 constexpr std::int32_t GR_FOG_DISABLE = 0x0;

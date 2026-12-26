@@ -101,13 +101,51 @@ Configuration is stored in TOML v1 and is created with defaults on first run:
 The available options are described in comments in the generated TOML file.
 There are no command-line or environment-variable configuration overrides.
 
+### Graphics & Remaster Options (`[graphics]`)
+
+```toml
+[graphics]
+render_mode = "enhanced"      # "classic" | "enhanced" | "remaster"
+render_scale = 1.0            # 1.0 .. 2.0 internal supersampling
+fxaa = true                   # screen-space anti-aliasing
+bloom = true                  # bright-pass Gaussian bloom
+bloom_intensity = 0.30        # 0.0 .. 1.0
+sharpen = true                # contrast-adaptive sharpening (CAS)
+sharpen_intensity = 0.30      # 0.0 .. 1.0
+motion_blur = true            # speed-reactive radial motion blur
+motion_blur_intensity = 0.35  # 0.0 .. 1.0
+tone_mapping = "aces"         # "none" | "aces" | "reinhard"
+anisotropy = 8                # 1, 2, 4, 8 or 16
+hd_textures = true            # load textures/<64-bit-hash>.png replacements
+dump_textures = false         # export original textures to textures/dump/<hash>.png
+```
+
+- **`classic`**: Preserves the original single-pass OpenGL 2.0 / GLES 2.0 look.
+- **`enhanced`** *(default)*: Enables multi-pass post-processing (FXAA, Bloom, CAS sharpening, speed-reactive radial motion blur, ACES/Reinhard tone mapping, supersampling), mipmapping with anisotropic filtering and negative LOD bias, and HD PNG texture replacement.
+- **`remaster`**: Activates the hybrid 3D PBR render engine (`src/remaster/`) during races (Cook-Torrance GGX + clearcoat metallic car paint, procedural IBL sky reflections, real-time directional PCF shadow mapping, animated steering/spinning wheels, dynamic headlights and brake lights, and wet-asphalt rain reflections) while compositing the original 2D HUD, menus, and cockpit on top.
+
+### HD Texture Packs & Modern 3D Models (`.glb`)
+
+- **HD Textures**: Set `dump_textures = true` once to export original RGBA textures to `textures/dump/<hash>.png`. Place upscaled or custom PNG replacements at `textures/<hash>.png` and keep `hd_textures = true`.
+- **3D Model Replacements (`remaster` mode)**: Place modern glTF 2.0 binary models at `assets/cars/<car_id>.glb` or `assets/tracks/<track_id>.glb`. When absent, the renderer automatically falls back to original `.geo` / `.trk` geometry with generated smooth normals and tangents.
+
 ## Features and status
 
 - Native C++ port for 32/64-bit little-endian CPUs, with the Win32/Glide
   wrapper replaced by C++20 and SDL3.
-- Shader-based Glide renderer over OpenGL 2.0 or OpenGL ES 2.0, with native
-  non-power-of-two texture dimensions (no downscaling/resampling) and palette
-  support.
+- Modern OpenGL 3.3 / OpenGL ES 3.0 context support with automatic fallback to
+  OpenGL 2.0 / OpenGL ES 2.0, native non-power-of-two texture dimensions,
+  16 MiB host texture heap, mipmapping, anisotropic filtering (up to 16x), and
+  negative mip LOD bias.
+- Configurable multi-pass post-processing pipeline: FXAA, separable Gaussian
+  bloom, contrast-adaptive sharpening (CAS), speed-reactive radial motion blur,
+  ACES/Reinhard tone mapping, and internal supersampling (`render_scale`).
+- Hash-based HD PNG texture replacement (`textures/<hash>.png`) and texture
+  dumping (`textures/dump/<hash>.png`).
+- Hybrid 3D PBR remaster engine (`render_mode = "remaster"`) with `.geo`,
+  `.trk`, and `.glb` (glTF 2.0) loaders, Cook-Torrance + clearcoat car paint,
+  procedural IBL reflections, real-time PCF shadows, animated wheels, dynamic
+  headlights/taillights, and wet-asphalt rain response.
 - Cockpit view.
 - Night-mode cheat (hold `N` while loading a race).
 - In-game "level of detail" option in Graphics Options switches between

@@ -6,8 +6,10 @@
 #include <vector>
 
 #include "glide/glide.hpp"
+#include "glide/post_process.hpp"
 #include "platform/gl_api.hpp"
 #include "platform/gl_context.hpp"
+#include "remaster/pbr_renderer.hpp"
 
 namespace nfs::glide {
 
@@ -78,6 +80,9 @@ private:
 
     void clearUnusedArea(const DisplayRect& display);
     bool windowPixels(int& width, int& height) const;
+    bool useEnhancedGraphics() const;
+    void applyTextureMipAndAniso(std::uint32_t width, std::uint32_t height);
+    void renderRemasterIfNeeded();
 
     static constexpr std::int32_t TEXTURE_UNIT = 0;
     static constexpr std::int32_t MIRROR_TEXTURE_UNIT = 1;
@@ -131,6 +136,10 @@ private:
 
     bool m_depthMask = true;
     GLenum m_blendDestination = GL_ONE_MINUS_SRC_ALPHA;
+    float m_gamma = 1.0F;
+    PostProcessPipeline m_postProcess;
+    nfs::remaster::PbrRenderer m_pbrRenderer;
+    bool m_remasterRenderedThisFrame = false;
 
     std::vector<GLuint> m_textureIds;
     std::unordered_map<std::uint32_t, TextureStorage> m_textureStorage;

@@ -74,13 +74,29 @@ std::optional<GlContext> GlContext::create(SDL_Window* window, GlApiKind kind, s
         return std::nullopt;
     }
 
-    const GlAttributes attributes = attributesFor(kind);
-    setCommonAttributes();
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, static_cast<int>(attributes.profile));
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, attributes.major);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, attributes.minor);
+    /* Try modern GL 3.3 (desktop compatibility) or GLES 3.0 first, then fall
+     * back to the baseline GL 2.0 / GLES 2.0 context so legacy GPUs keep working. */
+    const GlAttributes preferred = kind == GlApiKind::Es
+                                       ? GlAttributes{3, 0, SDL_GL_CONTEXT_PROFILE_ES}
+                                       : GlAttributes{3, 3, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY};
+    const GlAttributes baseline = attributesFor(kind);
 
-    SDL_GLContext context = SDL_GL_CreateContext(window);
+    SDL_GLContext context = nullptr;
+    for (const GlAttributes& attributes : {preferred, baseline})
+    {
+        SDL_GL_ResetAttributes();
+        setCommonAttributes();
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, static_cast<int>(attributes.profile));
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, attributes.major);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, attributes.minor);
+
+        context = SDL_GL_CreateContext(window);
+        if (context != nullptr)
+        {
+            break;
+        }
+    }
+
     if (context == nullptr)
     {
         error = std::string("SDL_GL_CreateContext failed: ") + SDL_GetError();

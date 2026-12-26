@@ -85,11 +85,19 @@ set(NFS_WRAPPER_SOURCES
     game/audio.cpp
     game/cockpit.cpp
     game/texture.cpp
+    game/texture_pack.cpp
     game/timer.cpp
     game/widescreen.cpp
     game/track_records.cpp
     glide/gl_backend.cpp
     glide/glide.cpp
+    glide/post_process.cpp
+    remaster/geometry_utils.cpp
+    remaster/pbr_renderer.cpp
+    remaster/scene_bridge.cpp
+    remaster/loaders/geo_loader.cpp
+    remaster/loaders/gltf_loader.cpp
+    remaster/loaders/trk_loader.cpp
     win32/crt.cpp
     win32/dinput.cpp
     win32/error.cpp
@@ -116,11 +124,20 @@ set(NFS_WRAPPER_HEADERS
     game/audio.hpp
     game/cockpit.hpp
     game/texture.hpp
+    game/texture_pack.hpp
     game/timer.hpp
     game/widescreen.hpp
     glide/gl_backend.hpp
     glide/glide.hpp
     glide/glide_types.hpp
+    glide/post_process.hpp
+    remaster/geometry_utils.hpp
+    remaster/pbr_renderer.hpp
+    remaster/scene_bridge.hpp
+    remaster/scene_types.hpp
+    remaster/loaders/geo_loader.hpp
+    remaster/loaders/gltf_loader.hpp
+    remaster/loaders/trk_loader.hpp
     win32/crt.hpp
     win32/dinput.hpp
     win32/error.hpp

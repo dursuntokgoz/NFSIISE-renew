@@ -2,6 +2,7 @@
 
 #include "app/config.hpp"
 #include "app/wrapper.hpp"
+#include "remaster/scene_bridge.hpp"
 
 #include <cstdint>
 #include <cstring>
@@ -47,17 +48,16 @@ extern "C" {
 
 std::int32_t widescreen_scale_wrap(std::int32_t scaleBits)
 {
-    if (nfs::app::g_displayMode != nfs::app::DISPLAY_MODE_WIDESCREEN)
-    {
-        return scaleBits;
-    }
-
     float scale = 0.0F;
     std::memcpy(&scale, &scaleBits, sizeof(scale));
-    scale *= nfs::game::widescreenProjectionScale(
-        static_cast<float>(nfs::app::g_windowWidth),
-        static_cast<float>(nfs::app::g_windowHeight));
-    std::memcpy(&scaleBits, &scale, sizeof(scaleBits));
+    if (nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN)
+    {
+        scale *= nfs::game::widescreenProjectionScale(
+            static_cast<float>(nfs::app::g_windowWidth),
+            static_cast<float>(nfs::app::g_windowHeight));
+        std::memcpy(&scaleBits, &scale, sizeof(scaleBits));
+    }
+    nfs::remaster::sceneBridge().onProjectionScale(scale);
     return scaleBits;
 }
 

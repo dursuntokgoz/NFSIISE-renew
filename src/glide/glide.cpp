@@ -1,4 +1,5 @@
 #include "glide/glide.hpp"
+#include "remaster/scene_bridge.hpp"
 
 #include "abi/guest.hpp"
 #include "app/config.hpp"
@@ -413,6 +414,7 @@ void Device::bufferSwap()
 {
     const std::lock_guard lock(deviceMutex());
     flush();
+    nfs::remaster::sceneBridge().onFrameSwap();
     if (!m_backend || m_contextSuspended.load(std::memory_order_acquire))
     {
         return;
@@ -506,6 +508,7 @@ void Device::fogColorValue(std::uint32_t color)
     flush();
     const Color fog = convertColor(color, 255);
     m_fogColor = {fog.r, fog.g, fog.b};
+    nfs::remaster::sceneBridge().onFogState(m_fogEnabled, fog.r, fog.g, fog.b);
     if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {
         m_backend->setFogColor(fog.r, fog.g, fog.b);
@@ -527,6 +530,7 @@ void Device::fogMode(std::int32_t mode)
     {
         return;
     }
+    nfs::remaster::sceneBridge().onFogState(m_fogEnabled, m_fogColor[0], m_fogColor[1], m_fogColor[2]);
 
     if (m_backend && !m_contextSuspended.load(std::memory_order_acquire))
     {

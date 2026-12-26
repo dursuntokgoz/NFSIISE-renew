@@ -1,0 +1,157 @@
+name: Build & Release (Windows 10/11 & Android 8+)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v2.1.0-remaster)'
+        required: true
+        default: 'v2.1.0-remaster'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows 10/11 (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install MinGW-w64, CMake, Ninja, Python
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build g++-mingw-w64-x86-64-posix zip python3
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Install SDL3 3.4.0 MinGW-w64 development files
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-devel-3.4.0-mingw.tar.gz -o /tmp/sdl3-mingw.tar.gz
+          mkdir -p /tmp/sdl3-mingw
+          tar -xzf /tmp/sdl3-mingw.tar.gz -C /tmp/sdl3-mingw
+          sudo cp -a /tmp/sdl3-mingw/SDL3-3.4.0/x86_64-w64-mingw32/. /usr/x86_64-w64-mingw32/
+
+      - name: Configure and build Windows x64 binary
+        run: |
+          cmake -S src -B build/windows-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="$PWD/src/cmake/toolchains/mingw64.cmake" \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+          cmake --build build/windows-release
+
+      - name: Package Windows 10/11 portable bundle
+        run: |
+          mkdir -p dist/windows/NFSIISE-renew
+          cp build/windows-release/nfs2se.exe dist/windows/NFSIISE-renew/
+          cp /usr/x86_64-w64-mingw32/bin/SDL3.dll dist/windows/NFSIISE-renew/
+          cp "Need For Speed II SE"/text.* dist/windows/NFSIISE-renew/
+          cp "Need For Speed II SE"/open_config.bat dist/windows/NFSIISE-renew/
+          cp README.md LICENSE dist/windows/NFSIISE-renew/
+          (cd dist/windows && zip -r ../NFSIISE-renew-windows-x64.zip NFSIISE-renew)
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/NFSIISE-renew-windows-x64.zip
+
+  build-android:
+    name: Android 8+ (arm64-v8a & armeabi-v7a APK)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Android SDK components
+        run: |
+          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;35.0.0" \
+            "ndk;27.3.13750724" \
+            "cmake;3.31.6"
+
+      - name: Download SDL3 3.4.0 Android AAR
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-3.4.0/SDL3-devel-3.4.0-android.zip -o /tmp/sdl3-android.zip
+          mkdir -p /tmp/sdl3-android src/Android/app/libs
+          unzip -q /tmp/sdl3-android.zip -d /tmp/sdl3-android
+          find /tmp/sdl3-android -name '*.aar' -exec cp {} src/Android/app/libs/ \;
+          ls -la src/Android/app/libs/
+
+      - name: Build Android Release APK
+        run: |
+          cd src/Android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+          mkdir -p ../../dist
+          cp app/build/outputs/apk/release/app-release.apk ../../dist/NFSIISE-renew-android-8plus.apk
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: dist/NFSIISE-renew-android-8plus.apk
+
+  release:
+    name: Create GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-windows, build-android]
+    steps:
+      - name: Download Windows package
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: release-assets
+
+      - name: Download Android APK
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: release-assets
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          cat > release-notes.md <<'EOF'
+          ## NFSIISE-renew — Modern OpenGL + 3D PBR Remaster
+
+          ### Packages
+          - **Windows 10/11 (x64):** `NFSIISE-renew-windows-x64.zip` (standalone `nfs2se.exe` + `SDL3.dll` + patched `text.*` files)
+          - **Android 8+ (API 25+, arm64-v8a & armeabi-v7a):** `NFSIISE-renew-android-8plus.apk`
+
+          ### Highlights
+          - **Modern OpenGL 3.3 / GLES 3.0** context support with automatic GL 2.0 / GLES 2.0 fallback
+          - **Multi-pass Post-Processing:** FXAA, separable Gaussian Bloom, Contrast-Adaptive Sharpening (CAS), speed-reactive Radial Motion Blur, ACES/Reinhard tone mapping, and internal supersampling (`render_scale`)
+          - **Texture Upgrades:** 16 MiB texture heap, mipmapping, anisotropic filtering (up to 16x), negative mip LOD bias, and hash-based HD PNG texture pack support (`textures/<hash>.png`)
+          - **Hybrid 3D PBR Remaster (`render_mode = "remaster"`):** Cook-Torrance GGX + clearcoat car paint, procedural IBL sky reflections, real-time PCF directional shadows, animated wheels, dynamic headlights/taillights, wet-asphalt rain response, and `.glb` / `.geo` / `.trk` loaders
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "NFSIISE-renew $TAG" \
+              --notes-file release-notes.md
+          fi

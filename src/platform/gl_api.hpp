@@ -78,6 +78,36 @@ struct GlApi
     void (APIENTRY* deleteFramebuffers)(GLsizei count, const GLuint* framebuffers) = nullptr;
     void (APIENTRY* deleteRenderbuffers)(GLsizei count, const GLuint* renderbuffers) = nullptr;
 
+    void (APIENTRY* getFloatv)(GLenum pname, GLfloat* params) = nullptr;
+    void (APIENTRY* drawElements)(GLenum mode, GLsizei count, GLenum type, const void* indices) = nullptr;
+    void (APIENTRY* texParameterf)(GLenum target, GLenum pname, GLfloat parameter) = nullptr;
+    void (APIENTRY* generateMipmap)(GLenum target) = nullptr;
+
+    void (APIENTRY* uniform2f)(GLint location, GLfloat x, GLfloat y) = nullptr;
+    void (APIENTRY* uniform4f)(GLint location, GLfloat x, GLfloat y, GLfloat z, GLfloat w) = nullptr;
+
+    void (APIENTRY* genBuffers)(GLsizei count, GLuint* buffers) = nullptr;
+    void (APIENTRY* deleteBuffers)(GLsizei count, const GLuint* buffers) = nullptr;
+    void (APIENTRY* bindBuffer)(GLenum target, GLuint buffer) = nullptr;
+    void (APIENTRY* bufferData)(GLenum target, GLsizeiptr size, const void* data, GLenum usage) = nullptr;
+    void (APIENTRY* bufferSubData)(GLenum target, GLintptr offset, GLsizeiptr size, const void* data) = nullptr;
+
+    void (APIENTRY* genVertexArrays)(GLsizei count, GLuint* arrays) = nullptr;
+    void (APIENTRY* deleteVertexArrays)(GLsizei count, const GLuint* arrays) = nullptr;
+    void (APIENTRY* bindVertexArray)(GLuint array) = nullptr;
+
+    void (APIENTRY* blitFramebuffer)(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter) = nullptr;
+    void (APIENTRY* drawBuffers)(GLsizei count, const GLenum* bufs) = nullptr;
+
+    /* Detected runtime capabilities (populated by load()). */
+    int majorVersion = 2;
+    int minorVersion = 0;
+    bool hasMipmapGeneration = false;
+    bool hasAnisotropy = false;
+    float maxAnisotropy = 1.0F;
+    bool hasFloatTextures = false;
+    bool hasVao = false;
+
     bool load(std::string& error);
 };
 

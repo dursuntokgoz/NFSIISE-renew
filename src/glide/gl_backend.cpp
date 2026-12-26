@@ -2,9 +2,12 @@
 
 #include "app/config.hpp"
 #include "app/wrapper.hpp"
+#include "game/texture_pack.hpp"
 #include "platform/window.hpp"
+#include "remaster/scene_bridge.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -223,15 +226,33 @@ bool GlBackend::initialize(std::string& error)
     const auto* version = reinterpret_cast<const char*>(m_api->getString(GL_VERSION));
     const auto* renderer = reinterpret_cast<const char*>(m_api->getString(GL_RENDERER));
     std::printf(
-        "video: %s (%s / %s)\n",
-        m_kind == platform::GlApiKind::Es ? "OpenGL ES 2.0" : "OpenGL 2.0",
+        "video: %s %d.%d (%s / %s, AF: %.0fx)\n",
+        m_kind == platform::GlApiKind::Es ? "OpenGL ES" : "OpenGL",
+        m_api->majorVersion,
+        m_api->minorVersion,
         renderer != nullptr ? renderer : "?",
-        version != nullptr ? version : "?");
+        version != nullptr ? version : "?",
+        m_api->hasAnisotropy ? m_api->maxAnisotropy : 1.0F);
 
     if (!createPrograms(error))
     {
         std::fprintf(stderr, "video: shader setup failed (GL error 0x%04X)\n", static_cast<unsigned>(m_api->getError()));
         return false;
+    }
+
+    std::string postError;
+    if (!m_postProcess.initialize(*m_api, m_kind, postError))
+    {
+        std::fprintf(stderr, "video: post-processing unavailable (%s), falling back to classic display shader\n", postError.c_str());
+    }
+
+    if (nfs::app::config().graphics.renderMode == "remaster")
+    {
+        std::string pbrError;
+        if (!m_pbrRenderer.initialize(*m_api, m_kind, pbrError))
+        {
+            std::fprintf(stderr, "video: 3D PBR remaster unavailable (%s), falling back to enhanced Glide mode\n", pbrError.c_str());
+        }
     }
 
     m_api->enable(GL_SCISSOR_TEST);
@@ -263,6 +284,8 @@ void GlBackend::shutdown()
         return;
     }
 
+    m_pbrRenderer.shutdown();
+    m_postProcess.shutdown();
     destroyTextures();
     destroyTarget();
 
@@ -501,7 +524,12 @@ bool GlBackend::syncWindowSize()
 
     const bool fixedTarget = nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_INTEGER_SCALING ||
                              nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480;
-    const int targetHeight = fixedTarget ? 480 : std::min(width, height);
+    int targetHeight = fixedTarget ? 480 : std::min(width, height);
+    if (!fixedTarget && useEnhancedGraphics())
+    {
+        const float scale = std::clamp(nfs::app::config().graphics.renderScale, 1.0F, 2.0F);
+        targetHeight = std::min(4096, static_cast<int>(static_cast<float>(targetHeight) * scale + 0.5F));
+    }
     if (targetHeight == m_targetHeight && m_framebuffer != 0)
     {
         return false;
@@ -791,6 +819,7 @@ void GlBackend::setFogColor(float red, float green, float blue)
 
 void GlBackend::setGamma(float gamma)
 {
+    m_gamma = gamma;
     m_api->useProgram(m_displayProgram);
     m_api->uniform1f(m_displayGamma, gamma);
     restoreProgram();
@@ -992,22 +1021,92 @@ bool GlBackend::swap()
     m_windowWidth = width;
     m_windowHeight = height;
 
-    bindDisplayProgram();
-
     const DisplayRect display = displayRectForMode(width, height, nfs::app::g_displayMode);
-    clearUnusedArea(display);
 
-    setViewport(display.x, height - display.height - display.y, display.width, display.height);
-    setScissor(display.x, height - display.height - display.y, display.width, display.height);
+    renderRemasterIfNeeded();
 
-    bindTextureId(m_colorTexture);
-    m_api->drawArrays(GL_TRIANGLE_STRIP, 0, 4);
-    bindTextureId(0);
+    if (useEnhancedGraphics() && m_postProcess.ready() && m_targetHeight > 0)
+    {
+        m_api->bindFramebuffer(GL_FRAMEBUFFER, 0);
+        m_api->disable(GL_DEPTH_TEST);
+        m_api->disable(GL_BLEND);
+
+        if (m_gamePosition >= 0)
+        {
+            m_api->disableVertexAttribArray(static_cast<GLuint>(m_gamePosition));
+        }
+        if (m_gameTexCoord >= 0)
+        {
+            m_api->disableVertexAttribArray(static_cast<GLuint>(m_gameTexCoord));
+        }
+        if (m_gameColor >= 0)
+        {
+            m_api->disableVertexAttribArray(static_cast<GLuint>(m_gameColor));
+        }
+        if (m_gameFog >= 0)
+        {
+            m_api->disableVertexAttribArray(static_cast<GLuint>(m_gameFog));
+        }
+
+        clearUnusedArea(display);
+
+        const nfs::app::GraphicsConfig& gfx = nfs::app::config().graphics;
+        const nfs::remaster::SceneFrame liveScene = nfs::remaster::sceneBridge().snapshot();
+        float speedFactor = 0.0F;
+        if (liveScene.inRace && !liveScene.cars.empty())
+        {
+            speedFactor = std::clamp(std::fabs(liveScene.cars[0].speedMetersPerSec) / 75.0F, 0.0F, 1.0F);
+        }
+
+        PostProcessSettings settings;
+        settings.enabled = true;
+        settings.fxaa = gfx.fxaa;
+        settings.bloom = gfx.bloom;
+        settings.bloomIntensity = gfx.bloomIntensity;
+        settings.sharpen = gfx.sharpen;
+        settings.sharpenIntensity = gfx.sharpenIntensity;
+        settings.motionBlur = gfx.motionBlur;
+        settings.motionBlurIntensity = gfx.motionBlurIntensity;
+        settings.speedFactor = speedFactor;
+        settings.toneMappingMode = gfx.toneMapping == "reinhard" ? 2 : (gfx.toneMapping == "aces" ? 1 : 0);
+        settings.gamma = m_gamma;
+
+        const std::int32_t targetWidth = m_targetHeight * 4 / 3;
+        m_postProcess.execute(
+            m_colorTexture,
+            targetWidth,
+            m_targetHeight,
+            display.x,
+            height - display.height - display.y,
+            display.width,
+            display.height,
+            settings);
+
+        /* PostProcessPipeline mutates GL program, texture bindings, and viewport. */
+        m_currentProgram = 0;
+        m_activeTextureUnit = TEXTURE_UNIT;
+        m_boundTexture[0] = 0;
+        m_boundTexture[1] = 0;
+    }
+    else
+    {
+        bindDisplayProgram();
+        clearUnusedArea(display);
+
+        setViewport(display.x, height - display.height - display.y, display.width, display.height);
+        setScissor(display.x, height - display.height - display.y, display.width, display.height);
+
+        bindTextureId(m_colorTexture);
+        m_api->drawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        bindTextureId(0);
+    }
 
     if (nfs::app::g_window)
     {
         SDL_GL_SwapWindow(nfs::app::g_window->handle());
     }
+
+    m_remasterRenderedThisFrame = false;
 
     bool resized = false;
     if (sizeChanged || nfs::app::g_windowResized)
@@ -1051,12 +1150,81 @@ GLuint GlBackend::acquireTexture(std::uint32_t address)
     return id;
 }
 
+bool GlBackend::useEnhancedGraphics() const
+{
+    return nfs::app::config().graphics.renderMode != "classic";
+}
+
+void GlBackend::renderRemasterIfNeeded()
+{
+    if (m_remasterRenderedThisFrame ||
+        nfs::app::config().graphics.renderMode != "remaster" ||
+        !m_pbrRenderer.ready() ||
+        m_targetHeight <= 0 ||
+        m_framebuffer == 0)
+    {
+        return;
+    }
+
+    const nfs::remaster::SceneFrame scene = nfs::remaster::sceneBridge().snapshot();
+    if (!scene.inRace)
+    {
+        return;
+    }
+
+    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
+    m_pbrRenderer.renderScene(scene, m_framebuffer, targetWidth, m_targetHeight);
+    m_remasterRenderedThisFrame = true;
+    m_currentProgram = 0;
+    m_activeTextureUnit = TEXTURE_UNIT;
+    m_boundTexture[0] = 0;
+    m_boundTexture[1] = 0;
+}
+
 void GlBackend::setTextureFiltering()
 {
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+
+void GlBackend::applyTextureMipAndAniso(std::uint32_t width, std::uint32_t height)
+{
+    if (!useEnhancedGraphics())
+    {
+        return;
+    }
+
+    const bool isPowerOfTwo = width > 0 && height > 0 &&
+                              (width & (width - 1u)) == 0 &&
+                              (height & (height - 1u)) == 0;
+    const bool allowMipmaps = m_api->hasMipmapGeneration &&
+                              (m_kind == platform::GlApiKind::Desktop || m_api->majorVersion >= 3 || isPowerOfTwo);
+    if (allowMipmaps)
+    {
+        m_api->generateMipmap(GL_TEXTURE_2D);
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    }
+    else
+    {
+        m_api->texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    }
+
+    if (m_api->hasAnisotropy && m_api->texParameterf != nullptr)
+    {
+        constexpr GLenum TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE;
+        const float requested = static_cast<float>(std::clamp(nfs::app::config().graphics.anisotropy, 1, 16));
+        const float clamped = std::min(requested, m_api->maxAnisotropy);
+        m_api->texParameterf(GL_TEXTURE_2D, TEXTURE_MAX_ANISOTROPY_EXT, clamped);
+
+        /* Negative mip LOD bias keeps distant road and car textures crisp when paired with AF. */
+        if (allowMipmaps && m_kind == platform::GlApiKind::Desktop)
+        {
+            constexpr GLenum TEXTURE_LOD_BIAS = 0x8501;
+            m_api->texParameterf(GL_TEXTURE_2D, TEXTURE_LOD_BIAS, -0.5F);
+        }
+    }
 }
 
 void GlBackend::destroyTextures()
@@ -1135,14 +1303,17 @@ void GlBackend::uploadTexture(std::uint32_t address, std::int32_t format, std::u
     case GR_TEXFMT_RGB_565:
         m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGB, textureWidth, textureHeight, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, data);
         m_textureStorage[address >> 2] = TextureStorage{width, height, format};
+        applyTextureMipAndAniso(width, height);
         break;
     case GR_TEXFMT_ARGB_1555:
         m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, textureWidth, textureHeight, 0, GL_RGBA, GL_UNSIGNED_SHORT_5_5_5_1, data);
         m_textureStorage[address >> 2] = TextureStorage{width, height, format};
+        applyTextureMipAndAniso(width, height);
         break;
     case GR_TEXFMT_ARGB_4444:
         m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, textureWidth, textureHeight, 0, GL_RGBA, GL_UNSIGNED_SHORT_4_4_4_4, data);
         m_textureStorage[address >> 2] = TextureStorage{width, height, format};
+        applyTextureMipAndAniso(width, height);
         break;
     default:
         /* Paletted textures get their image when a palette is selected. */
@@ -1178,9 +1349,39 @@ void GlBackend::uploadPalettedTexture(
         m_paletteBuffer[index] = paletteRgba[indices[index]];
     }
 
+    const nfs::app::GraphicsConfig& gfx = nfs::app::config().graphics;
+    const std::uint32_t slot = address >> 2;
+    if (useEnhancedGraphics() && (gfx.hdTextures || gfx.dumpTextures))
+    {
+        const auto* rgbaBytes = reinterpret_cast<const std::uint8_t*>(m_paletteBuffer.data());
+        const std::uint64_t hash = nfs::game::hashTextureRgba(width, height, rgbaBytes, pixelCount * 4u);
+        if (gfx.dumpTextures)
+        {
+            nfs::game::texturePackManager().dumpTexture(hash, width, height, rgbaBytes);
+        }
+        if (gfx.hdTextures)
+        {
+            if (const nfs::game::HdTextureImage* hd = nfs::game::texturePackManager().findReplacement(hash))
+            {
+                m_api->texImage2D(
+                    GL_TEXTURE_2D,
+                    0,
+                    GL_RGBA,
+                    static_cast<GLsizei>(hd->width),
+                    static_cast<GLsizei>(hd->height),
+                    0,
+                    GL_RGBA,
+                    GL_UNSIGNED_BYTE,
+                    hd->rgba.data());
+                m_textureStorage[slot] = TextureStorage{hd->width, hd->height, GR_TEXFMT_P_8};
+                applyTextureMipAndAniso(hd->width, hd->height);
+                return;
+            }
+        }
+    }
+
     const GLsizei textureWidth = static_cast<GLsizei>(width);
     const GLsizei textureHeight = static_cast<GLsizei>(height);
-    const std::uint32_t slot = address >> 2;
     const auto found = m_textureStorage.find(slot);
     if (found != m_textureStorage.end() && found->second.format == GR_TEXFMT_P_8 &&
         found->second.width == width && found->second.height == height)
@@ -1192,6 +1393,7 @@ void GlBackend::uploadPalettedTexture(
         m_api->texImage2D(GL_TEXTURE_2D, 0, GL_RGBA, textureWidth, textureHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, m_paletteBuffer.data());
         m_textureStorage[slot] = TextureStorage{width, height, GR_TEXFMT_P_8};
     }
+    applyTextureMipAndAniso(width, height);
 }
 
 void GlBackend::bindTexture(std::uint32_t address)
@@ -1277,6 +1479,8 @@ void GlBackend::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices
     {
         return;
     }
+
+    renderRemasterIfNeeded();
 
     const bool mirrored = mirrorTarget >= 0 && mirrorTarget < MIRROR_TARGET_COUNT &&
                           m_mirrorFramebuffers[mirrorTarget] != 0 && m_mirrorColorTextures[mirrorTarget] != 0;

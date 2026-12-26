@@ -2,6 +2,7 @@
 
 #include "glide/glide.hpp"
 #include "platform/file.hpp"
+#include "remaster/scene_bridge.hpp"
 #include "win32/path.hpp"
 
 #include <algorithm>
@@ -1942,6 +1943,16 @@ std::int32_t cockpit_prepare_wrap(
     void* state,
     std::int32_t colorIndex)
 {
+    nfs::remaster::sceneBridge().onRaceTelemetry(
+        carIndex,
+        colorIndex,
+        speed,
+        rpm,
+        rpmMax,
+        steering,
+        gear,
+        cameraMode,
+        lookBehind != 0);
     return nfs::game::prepareCockpit(
         carIndex,
         speed,
@@ -1978,6 +1989,7 @@ std::int32_t cockpit_mirror_target_wrap(std::int32_t index)
 std::int32_t cockpit_adjust_camera_wrap(void* matrix)
 {
     nfs::game::adjustCockpitCameraOrientation(static_cast<std::int32_t*>(matrix));
+    nfs::remaster::sceneBridge().onCameraOrientationFixed16(static_cast<const std::int32_t*>(matrix));
     return 0;
 }
 

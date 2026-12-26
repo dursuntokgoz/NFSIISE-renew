@@ -15,6 +15,23 @@ constexpr int DISPLAY_MODE_BILINEAR_640X480 = 1;
 constexpr int DISPLAY_MODE_ASPECT_4_3 = 2;
 constexpr int DISPLAY_MODE_WIDESCREEN = 3;
 
+struct GraphicsConfig
+{
+    std::string renderMode = "enhanced"; /* "classic", "enhanced", or "remaster" */
+    float renderScale = 1.0F;            /* 1.0 .. 2.0 */
+    bool fxaa = true;
+    bool bloom = true;
+    float bloomIntensity = 0.30F;        /* 0.0 .. 1.0 */
+    bool sharpen = true;
+    float sharpenIntensity = 0.30F;      /* 0.0 .. 1.0 */
+    bool motionBlur = true;
+    float motionBlurIntensity = 0.35F;   /* 0.0 .. 1.0 */
+    std::string toneMapping = "aces";    /* "none", "aces", or "reinhard" */
+    int anisotropy = 8;                  /* 1, 2, 4, 8, or 16 */
+    bool hdTextures = true;
+    bool dumpTextures = false;
+};
+
 struct Config
 {
     std::string language = "auto";
@@ -23,6 +40,7 @@ struct Config
     bool vsync = true;
     int displayMode = DISPLAY_MODE_ASPECT_4_3;
     bool trackWindowFocus = false;
+    GraphicsConfig graphics{};
     win32::JoystickConfig joystick{};
     win32::NetworkSettings network{};
 };

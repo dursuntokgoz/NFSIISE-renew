@@ -3,8 +3,15 @@
 #include "app/config.hpp"
 #include "game/audio.hpp"
 #include "game/texture.hpp"
+#include "game/texture_pack.hpp"
 #include "game/widescreen.hpp"
 #include "glide/glide.hpp"
+#include "remaster/geometry_utils.hpp"
+#include "remaster/loaders/geo_loader.hpp"
+#include "remaster/loaders/gltf_loader.hpp"
+#include "remaster/loaders/trk_loader.hpp"
+#include "remaster/pbr_renderer.hpp"
+#include "remaster/scene_bridge.hpp"
 #include "win32/crt.hpp"
 #include "win32/dinput.hpp"
 #include "win32/file.hpp"
@@ -2136,6 +2143,267 @@ TEST(ConfigTest, ParseErrorThrows)
     {
         EXPECT_NE(std::string_view(error.what()).find("TOML parse error"), std::string_view::npos);
     }
+}
+
+TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
+{
+    std::vector<std::string> warnings;
+    const std::string text =
+        "[graphics]\n"
+        "render_mode = \"remaster\"\n"
+        "render_scale = 1.5\n"
+        "fxaa = false\n"
+        "bloom = true\n"
+        "bloom_intensity = 0.65\n"
+        "sharpen = false\n"
+        "sharpen_intensity = 0.55\n"
+        "motion_blur = true\n"
+        "motion_blur_intensity = 0.75\n"
+        "tone_mapping = \"reinhard\"\n"
+        "anisotropy = 16\n"
+        "hd_textures = false\n"
+        "dump_textures = true\n";
+    const nfs::app::Config parsed = nfs::app::parseConfig(text, warnings);
+    EXPECT_TRUE(warnings.empty());
+    EXPECT_EQ(parsed.graphics.renderMode, "remaster");
+    EXPECT_NEAR(parsed.graphics.renderScale, 1.5F, 0.001F);
+    EXPECT_FALSE(parsed.graphics.fxaa);
+    EXPECT_TRUE(parsed.graphics.bloom);
+    EXPECT_NEAR(parsed.graphics.bloomIntensity, 0.65F, 0.001F);
+    EXPECT_FALSE(parsed.graphics.sharpen);
+    EXPECT_NEAR(parsed.graphics.sharpenIntensity, 0.55F, 0.001F);
+    EXPECT_TRUE(parsed.graphics.motionBlur);
+    EXPECT_NEAR(parsed.graphics.motionBlurIntensity, 0.75F, 0.001F);
+    EXPECT_EQ(parsed.graphics.toneMapping, "reinhard");
+    EXPECT_EQ(parsed.graphics.anisotropy, 16);
+    EXPECT_FALSE(parsed.graphics.hdTextures);
+    EXPECT_TRUE(parsed.graphics.dumpTextures);
+
+    std::vector<std::string> invalidWarnings;
+    const std::string invalidText =
+        "[graphics]\n"
+        "render_mode = \"bogus\"\n"
+        "render_scale = 5.0\n"
+        "tone_mapping = \"invalid\"\n"
+        "anisotropy = 3\n";
+    const nfs::app::Config fallback = nfs::app::parseConfig(invalidText, invalidWarnings);
+    EXPECT_EQ(invalidWarnings.size(), 4u);
+    EXPECT_EQ(fallback.graphics.renderMode, "enhanced");
+    EXPECT_NEAR(fallback.graphics.renderScale, 1.0F, 0.001F);
+    EXPECT_EQ(fallback.graphics.toneMapping, "aces");
+    EXPECT_EQ(fallback.graphics.anisotropy, 8);
+}
+
+TEST(TexturePackTest, DumpAndLoadReplacementRoundTrip)
+{
+    TemporaryDirectory dir;
+    ASSERT_TRUE(dir.create());
+
+    nfs::game::TexturePackManager manager;
+    manager.setRootDirectory(dir.path() / "textures");
+
+    const std::uint8_t pixels[16] = {
+        255, 0, 0, 255,
+        0, 255, 0, 255,
+        0, 0, 255, 255,
+        255, 255, 255, 128,
+    };
+    const std::uint64_t hash = nfs::game::hashTextureRgba(2, 2, pixels, sizeof(pixels));
+    EXPECT_EQ(nfs::game::formatTextureHash(hash).size(), 16u);
+    EXPECT_EQ(manager.findReplacement(hash), nullptr);
+
+    ASSERT_TRUE(manager.dumpTexture(hash, 2, 2, pixels));
+    const std::filesystem::path dumpedFile = dir.path() / "textures" / "dump" / (nfs::game::formatTextureHash(hash) + ".png");
+    ASSERT_TRUE(std::filesystem::is_regular_file(dumpedFile));
+
+    const std::filesystem::path replacementFile = dir.path() / "textures" / (nfs::game::formatTextureHash(hash) + ".png");
+    std::filesystem::copy_file(dumpedFile, replacementFile);
+    manager.clearCache();
+
+    const nfs::game::HdTextureImage* loaded = manager.findReplacement(hash);
+    ASSERT_NE(loaded, nullptr);
+    EXPECT_EQ(loaded->width, 2u);
+    EXPECT_EQ(loaded->height, 2u);
+    ASSERT_EQ(loaded->rgba.size(), sizeof(pixels));
+    EXPECT_EQ(std::memcmp(loaded->rgba.data(), pixels, sizeof(pixels)), 0);
+
+    dir.cleanup();
+}
+
+TEST(RemasterSceneBridgeTest, CapturesTelemetryCameraAndRaceLifecycle)
+{
+    nfs::remaster::SceneBridge bridge;
+    bridge.onRaceTelemetry(3, 1, 65536 * 40, 5200, 8000, 64, 4, 2, false);
+    const std::int32_t identityFixed[9] = {
+        65536, 0, 0,
+        0, 65536, 0,
+        0, 0, 65536,
+    };
+    bridge.onCameraOrientationFixed16(identityFixed);
+    bridge.onFogState(true, 0.02F, 0.02F, 0.04F);
+    bridge.onFrameSwap();
+
+    const nfs::remaster::SceneFrame raceFrame = bridge.snapshot();
+    EXPECT_TRUE(raceFrame.inRace);
+    EXPECT_EQ(raceFrame.frameIndex, 1u);
+    ASSERT_EQ(raceFrame.cars.size(), 1u);
+    EXPECT_EQ(raceFrame.cars[0].carIndex, 3);
+    EXPECT_NEAR(raceFrame.cars[0].speedMetersPerSec, 40.0F, 0.01F);
+    EXPECT_TRUE(raceFrame.camera.orientationValid);
+    EXPECT_TRUE(raceFrame.environment.nightMode);
+
+    /* Next frame without race telemetry transitions back to menu state. */
+    bridge.onFrameSwap();
+    EXPECT_FALSE(bridge.snapshot().inRace);
+}
+
+TEST(RemasterLoadersTest, ParsesSyntheticGeoCarAndGeneratesNormalsTangents)
+{
+    std::vector<std::uint8_t> geo(128 + 52 + 4 * 6 + 12, 0);
+    /* Part 0: 4 vertices, 1 quad polygon. */
+    geo[128 + 0] = 4;
+    geo[128 + 4] = 1;
+
+    const std::size_t vtxOff = 128 + 52;
+    auto writeI16 = [&](std::size_t off, std::int16_t v) {
+        const auto u = static_cast<std::uint16_t>(v);
+        geo[off + 0] = static_cast<std::uint8_t>(u & 0xFFu);
+        geo[off + 1] = static_cast<std::uint8_t>((u >> 8) & 0xFFu);
+    };
+    writeI16(vtxOff + 0, -256); writeI16(vtxOff + 2, 0); writeI16(vtxOff + 4, -256);
+    writeI16(vtxOff + 6, +256); writeI16(vtxOff + 8, 0); writeI16(vtxOff + 10, -256);
+    writeI16(vtxOff + 12, +256); writeI16(vtxOff + 14, 0); writeI16(vtxOff + 16, +256);
+    writeI16(vtxOff + 18, -256); writeI16(vtxOff + 20, 0); writeI16(vtxOff + 22, +256);
+
+    const std::size_t polyOff = vtxOff + 24;
+    geo[polyOff + 4] = 0;
+    geo[polyOff + 5] = 1;
+    geo[polyOff + 6] = 2;
+    geo[polyOff + 7] = 3;
+    geo[polyOff + 8] = 'b';
+    geo[polyOff + 9] = 'o';
+    geo[polyOff + 10] = 'd';
+    geo[polyOff + 11] = 'y';
+
+    std::string error;
+    const auto parsed = nfs::remaster::parseGeoCarBuffer(geo, "test_car", error);
+    ASSERT_TRUE(parsed.has_value()) << error;
+    ASSERT_EQ(parsed->subMeshes.size(), 1u);
+    EXPECT_EQ(parsed->subMeshes[0].indices.size(), 6u);
+    EXPECT_EQ(parsed->subMeshes[0].material.tag, nfs::remaster::MaterialTag::CarPaint);
+    EXPECT_TRUE(parsed->bounds.valid);
+    for (const auto& v : parsed->subMeshes[0].vertices)
+    {
+        EXPECT_NEAR(nfs::remaster::length(v.normal), 1.0F, 0.01F);
+    }
+
+    const nfs::remaster::MeshAsset fallbackCar = nfs::remaster::buildFallbackSportsCarMesh();
+    EXPECT_GE(fallbackCar.subMeshes.size(), 8u);
+    EXPECT_TRUE(fallbackCar.bounds.valid);
+}
+
+TEST(RemasterLoadersTest, ParsesSyntheticTrkAndBuildsFallbackCircuit)
+{
+    std::vector<std::uint8_t> trk(16 + 4 * 16, 0);
+    trk[0] = 'T';
+    trk[1] = 'R';
+    trk[2] = 'K';
+    trk[4] = 4; /* 4 spline nodes */
+    trk[8] = 1; /* closed loop */
+
+    auto writeI32 = [&](std::size_t off, std::int32_t v) {
+        const auto u = static_cast<std::uint32_t>(v);
+        trk[off + 0] = static_cast<std::uint8_t>(u & 0xFFu);
+        trk[off + 1] = static_cast<std::uint8_t>((u >> 8) & 0xFFu);
+        trk[off + 2] = static_cast<std::uint8_t>((u >> 16) & 0xFFu);
+        trk[off + 3] = static_cast<std::uint8_t>((u >> 24) & 0xFFu);
+    };
+    const std::int32_t coords[4][3] = {
+        {0, 0, 0},
+        {0, 0, 20 * 65536},
+        {20 * 65536, 0, 20 * 65536},
+        {20 * 65536, 0, 0},
+    };
+    for (std::size_t i = 0; i < 4; ++i)
+    {
+        const std::size_t off = 16 + i * 16;
+        writeI32(off + 0, coords[i][0]);
+        writeI32(off + 4, coords[i][1]);
+        writeI32(off + 8, coords[i][2]);
+        writeI32(off + 12, 6 * 65536);
+    }
+
+    std::string error;
+    const auto parsed = nfs::remaster::parseTrkBuffer(trk, "test_track", error);
+    ASSERT_TRUE(parsed.has_value()) << error;
+    ASSERT_EQ(parsed->subMeshes.size(), 2u);
+    EXPECT_EQ(parsed->subMeshes[0].material.tag, nfs::remaster::MaterialTag::Asphalt);
+    EXPECT_EQ(parsed->subMeshes[1].material.tag, nfs::remaster::MaterialTag::Terrain);
+    EXPECT_GT(parsed->subMeshes[0].indices.size(), 0u);
+
+    const nfs::remaster::MeshAsset circuit = nfs::remaster::buildFallbackTrackMesh();
+    EXPECT_EQ(circuit.subMeshes.size(), 2u);
+    EXPECT_TRUE(circuit.bounds.valid);
+}
+
+TEST(RemasterGltfTest, ParsesMinimalGltfAndResolvesFallback)
+{
+    /* Minimal self-contained glTF 2.0 JSON with a single triangle (base64 data URI). */
+    const std::string gltfJson =
+        "{"
+        "\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"byteLength\":36,\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]}],"
+        "\"materials\":[{\"name\":\"CarPaint_Red\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.9,0.1,0.1,1.0],\"metallicFactor\":0.8,\"roughnessFactor\":0.2}}],"
+        "\"meshes\":[{\"name\":\"Chassis\",\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}]"
+        "}";
+
+    std::vector<std::uint8_t> bytes(gltfJson.begin(), gltfJson.end());
+    std::string error;
+    const auto parsed = nfs::remaster::parseGltfBuffer(bytes, "mini_car", error);
+    ASSERT_TRUE(parsed.has_value()) << error;
+    ASSERT_EQ(parsed->subMeshes.size(), 1u);
+    EXPECT_EQ(parsed->subMeshes[0].vertices.size(), 3u);
+    EXPECT_NEAR(parsed->subMeshes[0].material.metallic, 0.8F, 0.01F);
+    EXPECT_NEAR(parsed->subMeshes[0].material.roughness, 0.2F, 0.01F);
+
+    /* Fallback chain returns procedural sports car when neither .glb nor .geo exists. */
+    TemporaryDirectory emptyDir;
+    ASSERT_TRUE(emptyDir.create());
+    const nfs::remaster::MeshAsset fallback = nfs::remaster::loadCarAssetWithFallback(
+        "mclaren",
+        emptyDir.path() / "assets",
+        emptyDir.path() / "gamedata");
+    EXPECT_EQ(fallback.id, "mclaren");
+    EXPECT_GE(fallback.subMeshes.size(), 8u);
+    emptyDir.cleanup();
+}
+
+TEST(RemasterPbrHelpersTest, WheelMatrixAndCarPaintAndTrackFallback)
+{
+    const nfs::remaster::Vec4 red = nfs::remaster::carPaintColorForIndex(0);
+    const nfs::remaster::Vec4 silver = nfs::remaster::carPaintColorForIndex(1);
+    const nfs::remaster::Vec4 wrapped = nfs::remaster::carPaintColorForIndex(8);
+    EXPECT_GT(red.x, 0.7F);
+    EXPECT_NEAR(silver.x, silver.y, 0.05F);
+    EXPECT_NEAR(wrapped.x, red.x, 0.001F);
+
+    const nfs::remaster::Mat4 frontWheel = nfs::remaster::buildWheelLocalMatrix({1.0F, 0.34F, 1.35F}, 0.25F, 1.2F, true);
+    const nfs::remaster::Mat4 rearWheel = nfs::remaster::buildWheelLocalMatrix({1.0F, 0.34F, -1.35F}, 0.25F, 1.2F, false);
+    /* Front wheel matrix includes yaw (m[2] != 0), rear wheel does not. */
+    EXPECT_GT(std::fabs(frontWheel.m[2]), 0.01F);
+    EXPECT_NEAR(rearWheel.m[2], 0.0F, 0.0001F);
+
+    TemporaryDirectory emptyDir;
+    ASSERT_TRUE(emptyDir.create());
+    const nfs::remaster::MeshAsset track = nfs::remaster::loadTrackAssetWithFallback(
+        "proving_grounds",
+        emptyDir.path() / "assets",
+        emptyDir.path() / "gamedata");
+    EXPECT_EQ(track.id, "proving_grounds");
+    EXPECT_EQ(track.subMeshes.size(), 2u);
+    emptyDir.cleanup();
 }
 
 int main(int argc, char** argv)

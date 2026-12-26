@@ -36,6 +36,10 @@ constexpr std::string_view CONFIG_HEADER = "# NFS II SE configuration\n"
                                             "# video.renderer: auto, opengl2 or gles2\n"
                                             "# video.start_fullscreen: start in desktop fullscreen (Alt+Enter toggles)\n"
                                             "# video.display_mode: 0 = integer scaling 640x480, 1 = bilinear scaled 640x480 (4:3), 2 = 4:3 aspect fit (default), 3 = experimental widescreen hor+ (max 1.9:1)\n"
+                                            "# graphics.render_mode: classic (original GL2 look), enhanced (FXAA/Bloom/ACES/AF/HD textures), remaster (3D PBR when available)\n"
+                                            "# graphics.render_scale: internal supersampling multiplier (1.0 .. 2.0)\n"
+                                            "# graphics.tone_mapping: none, aces or reinhard\n"
+                                            "# graphics.anisotropy: 1, 2, 4, 8 or 16\n"
                                             "# network.port: TCP port used for network play\n"
                                             "\n";
 
@@ -190,6 +194,37 @@ std::int64_t readIntRange(const toml::table& table, std::string_view key, std::i
     return value;
 }
 
+float readFloatRange(const toml::table& table, std::string_view key, float fallback, float minimum, float maximum, std::string_view sectionName, std::vector<std::string>& warnings)
+{
+    const toml::node* node = table.get(key);
+    if (node == nullptr)
+    {
+        return fallback;
+    }
+
+    std::optional<double> raw = node->value<double>();
+    if (!raw)
+    {
+        if (const auto intVal = node->value<std::int64_t>())
+        {
+            raw = static_cast<double>(*intVal);
+        }
+    }
+    if (!raw)
+    {
+        warn(warnings, joined(sectionName, key) + ": expected number");
+        return fallback;
+    }
+
+    const float value = static_cast<float>(*raw);
+    if (!(value >= minimum && value <= maximum))
+    {
+        warn(warnings, joined(sectionName, key) + ": out of range");
+        return fallback;
+    }
+    return value;
+}
+
 bool readBool(const toml::table& table, std::string_view key, bool fallback, std::string_view sectionName, std::vector<std::string>& warnings)
 {
     const toml::node* node = table.get(key);
@@ -315,6 +350,22 @@ toml::table configTable(const Config& config)
     video.insert_or_assign("vsync", config.vsync);
     root.insert_or_assign("video", std::move(video));
 
+    toml::table graphics;
+    graphics.insert_or_assign("anisotropy", static_cast<std::int64_t>(config.graphics.anisotropy));
+    graphics.insert_or_assign("bloom", config.graphics.bloom);
+    graphics.insert_or_assign("bloom_intensity", static_cast<double>(config.graphics.bloomIntensity));
+    graphics.insert_or_assign("dump_textures", config.graphics.dumpTextures);
+    graphics.insert_or_assign("fxaa", config.graphics.fxaa);
+    graphics.insert_or_assign("hd_textures", config.graphics.hdTextures);
+    graphics.insert_or_assign("motion_blur", config.graphics.motionBlur);
+    graphics.insert_or_assign("motion_blur_intensity", static_cast<double>(config.graphics.motionBlurIntensity));
+    graphics.insert_or_assign("render_mode", config.graphics.renderMode);
+    graphics.insert_or_assign("render_scale", static_cast<double>(config.graphics.renderScale));
+    graphics.insert_or_assign("sharpen", config.graphics.sharpen);
+    graphics.insert_or_assign("sharpen_intensity", static_cast<double>(config.graphics.sharpenIntensity));
+    graphics.insert_or_assign("tone_mapping", config.graphics.toneMapping);
+    root.insert_or_assign("graphics", std::move(graphics));
+
     toml::table joystick;
     joystick.insert_or_assign("0", joystickTable(config.joystick, 0));
     joystick.insert_or_assign("1", joystickTable(config.joystick, 1));
@@ -367,7 +418,7 @@ bool sameSchema(const toml::table& existing, const toml::table& canonical)
 
 void applyRoot(const toml::table& root, Config& config, std::vector<std::string>& warnings)
 {
-    warnUnknownKeys(root, "", {"language", "video", "input", "network"}, warnings);
+    warnUnknownKeys(root, "", {"language", "video", "graphics", "input", "network"}, warnings);
 
     const std::string defaultLanguage = config.language;
     config.language = readString(root, "language", config.language, "", warnings);
@@ -399,6 +450,59 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
             DISPLAY_MODE_WIDESCREEN,
             "video",
             warnings));
+    }
+
+    if (const toml::table* graphics = section(root, "graphics", warnings))
+    {
+        warnUnknownKeys(
+            *graphics,
+            "graphics",
+            {"render_mode", "render_scale", "fxaa", "bloom", "bloom_intensity", "sharpen", "sharpen_intensity", "motion_blur", "motion_blur_intensity", "tone_mapping", "anisotropy", "hd_textures", "dump_textures"},
+            warnings);
+
+        const std::string defaultMode = config.graphics.renderMode;
+        config.graphics.renderMode = readString(*graphics, "render_mode", config.graphics.renderMode, "graphics", warnings);
+        if (config.graphics.renderMode != "classic" &&
+            config.graphics.renderMode != "enhanced" &&
+            config.graphics.renderMode != "remaster")
+        {
+            warn(warnings, "graphics.render_mode: unknown mode \"" + config.graphics.renderMode + "\" (expected classic, enhanced or remaster)");
+            config.graphics.renderMode = defaultMode;
+        }
+
+        config.graphics.renderScale = readFloatRange(*graphics, "render_scale", config.graphics.renderScale, 1.0F, 2.0F, "graphics", warnings);
+        config.graphics.fxaa = readBool(*graphics, "fxaa", config.graphics.fxaa, "graphics", warnings);
+        config.graphics.bloom = readBool(*graphics, "bloom", config.graphics.bloom, "graphics", warnings);
+        config.graphics.bloomIntensity = readFloatRange(*graphics, "bloom_intensity", config.graphics.bloomIntensity, 0.0F, 1.0F, "graphics", warnings);
+        config.graphics.sharpen = readBool(*graphics, "sharpen", config.graphics.sharpen, "graphics", warnings);
+        config.graphics.sharpenIntensity = readFloatRange(*graphics, "sharpen_intensity", config.graphics.sharpenIntensity, 0.0F, 1.0F, "graphics", warnings);
+        config.graphics.motionBlur = readBool(*graphics, "motion_blur", config.graphics.motionBlur, "graphics", warnings);
+        config.graphics.motionBlurIntensity = readFloatRange(*graphics, "motion_blur_intensity", config.graphics.motionBlurIntensity, 0.0F, 1.0F, "graphics", warnings);
+
+        const std::string defaultToneMapping = config.graphics.toneMapping;
+        config.graphics.toneMapping = readString(*graphics, "tone_mapping", config.graphics.toneMapping, "graphics", warnings);
+        if (config.graphics.toneMapping != "none" &&
+            config.graphics.toneMapping != "aces" &&
+            config.graphics.toneMapping != "reinhard")
+        {
+            warn(warnings, "graphics.tone_mapping: unknown tone_mapping \"" + config.graphics.toneMapping + "\" (expected none, aces or reinhard)");
+            config.graphics.toneMapping = defaultToneMapping;
+        }
+
+        const int defaultAniso = config.graphics.anisotropy;
+        const int parsedAniso = static_cast<int>(readIntRange(*graphics, "anisotropy", defaultAniso, 1, 16, "graphics", warnings));
+        if (parsedAniso == 1 || parsedAniso == 2 || parsedAniso == 4 || parsedAniso == 8 || parsedAniso == 16)
+        {
+            config.graphics.anisotropy = parsedAniso;
+        }
+        else
+        {
+            warn(warnings, "graphics.anisotropy: expected 1, 2, 4, 8 or 16");
+            config.graphics.anisotropy = defaultAniso;
+        }
+
+        config.graphics.hdTextures = readBool(*graphics, "hd_textures", config.graphics.hdTextures, "graphics", warnings);
+        config.graphics.dumpTextures = readBool(*graphics, "dump_textures", config.graphics.dumpTextures, "graphics", warnings);
     }
 
     if (const toml::table* input = section(root, "input", warnings))
