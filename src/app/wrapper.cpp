@@ -69,7 +69,7 @@ constexpr int GAME_HEIGHT = 480;
 std::int32_t g_windowWidth = GAME_WIDTH;
 std::int32_t g_windowHeight = GAME_HEIGHT;
 std::int32_t g_vsync = 1;
-std::int32_t g_displayMode = 2;
+std::int32_t g_displayMode = 3;
 bool g_startFullscreen = true;
 bool g_windowResized = false;
 std::string g_rendererRequest;
@@ -232,6 +232,52 @@ SDL_Window* createWindow(void* windowProc)
     config.title = std::string(WINDOW_TITLE) + " v" + NFS2SE_VERSION;
     config.width = GAME_WIDTH;
     config.height = GAME_HEIGHT;
+#ifndef __ANDROID__
+    if (g_displayMode == 3)
+    {
+        config.width = 1280;
+        config.height = 720;
+        SDL_Rect usable{};
+        const SDL_DisplayID displayId = SDL_GetPrimaryDisplay();
+        if (displayId != 0 && SDL_GetDisplayUsableBounds(displayId, &usable) && usable.w > 0 && usable.h > 0)
+        {
+            if (usable.w >= 1920 && usable.h >= 1080)
+            {
+                config.width = 1920;
+                config.height = 1080;
+            }
+            else
+            {
+                const int maxW = (usable.w * 9) / 10;
+                const int maxH = (usable.h * 9) / 10;
+                int w = maxW;
+                int h = (w * 9) / 16;
+                if (h > maxH)
+                {
+                    h = maxH;
+                    w = (h * 16) / 9;
+                }
+                if (w >= GAME_WIDTH && h >= GAME_HEIGHT)
+                {
+                    config.width = w;
+                    config.height = h;
+                }
+            }
+        }
+    }
+    else
+    {
+        config.width = 960;
+        config.height = 720;
+        SDL_Rect usable{};
+        const SDL_DisplayID displayId = SDL_GetPrimaryDisplay();
+        if (displayId != 0 && SDL_GetDisplayUsableBounds(displayId, &usable) && usable.w >= 1440 && usable.h >= 1080)
+        {
+            config.width = 1440;
+            config.height = 1080;
+        }
+    }
+#endif
     config.minWidth = GAME_WIDTH;
     config.minHeight = GAME_HEIGHT;
     config.resizable = true;

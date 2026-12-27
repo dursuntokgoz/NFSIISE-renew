@@ -135,7 +135,7 @@ DisplayRect displayRectForMode(std::int32_t windowWidth, std::int32_t windowHeig
     if (displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN &&
         windowWidth > 0 && windowHeight > 0 && windowWidth * 3 > windowHeight * 4)
     {
-        const std::int32_t maxWidth = windowHeight * 19 / 10;
+        const std::int32_t maxWidth = windowHeight * 24 / 10;
         const std::int32_t displayWidth = std::min(windowWidth, maxWidth);
         return DisplayRect{(windowWidth - displayWidth) / 2, 0, displayWidth, windowHeight};
     }

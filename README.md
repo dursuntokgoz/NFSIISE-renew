@@ -101,6 +101,17 @@ Configuration is stored in TOML v1 and is created with defaults on first run:
 The available options are described in comments in the generated TOML file.
 There are no command-line or environment-variable configuration overrides.
 
+### Video & Full HD Widescreen (`[video]`)
+
+```toml
+[video]
+display_mode = 3              # 0=640x480 int, 1=640x480 linear, 2=4:3 fit, 3=Full HD widescreen (default, fills 16:9/20:9/21:9)
+full_hd = true                # native Full HD target (minimum 1920x1080 on desktop, native pixels on 1440p/4K/mobile)
+renderer = "auto"             # "auto" | "opengl2" | "gles2"
+start_fullscreen = true       # desktop fullscreen (Alt+Enter toggles; windowed starts at Full HD 16:9)
+vsync = true
+```
+
 ### Graphics & Remaster Options (`[graphics]`)
 
 ```toml
@@ -108,7 +119,7 @@ There are no command-line or environment-variable configuration overrides.
 render_mode = "enhanced"      # "classic" | "enhanced" | "remaster"
 render_scale = 1.0            # 1.0 .. 2.0 internal supersampling
 msaa = 4                      # 0, 2, 4 or 8 hardware MSAA (GL 3.3 / GLES 3.0)
-per_pixel_lighting = true     # 3D per-pixel normals, micro-bump, sun specular & Fresnel sky sheen
+per_pixel_lighting = true     # 3D Sobel normals, micro-detail, hemisphere lighting & clearcoat horizon reflections
 ssao = true                   # real-time depth-buffer Screen-Space Ambient Occlusion
 ssao_intensity = 0.55         # 0.0 .. 1.0
 ssr = true                    # real-time depth-aware Screen-Space Road Reflections
@@ -122,13 +133,13 @@ motion_blur = true            # speed-reactive radial motion blur
 motion_blur_intensity = 0.28  # 0.0 .. 1.0
 exposure = 0.95               # 0.5 .. 1.8 calibrated linear filmic exposure
 tone_mapping = "aces"         # "none" | "aces" | "reinhard"
-anisotropy = 8                # 1, 2, 4, 8 or 16
+anisotropy = 16               # 1, 2, 4, 8 or 16
 hd_textures = true            # load textures/<64-bit-hash>.png replacements
 dump_textures = false         # export original textures to textures/dump/<hash>.png
 ```
 
 - **`classic`**: Preserves the original single-pass OpenGL 2.0 / GLES 2.0 look.
-- **`enhanced`** *(default)*: Enables the Next-Gen OpenGL 3.3 / GLES 3.0 pipeline on the real game — Hardware 4x MSAA + `RGBA16F` HDR framebuffer, per-pixel 3D normal/micro-bump/specular/Fresnel lighting, depth-buffer SSAO contact shadows, depth-aware Screen-Space Road Reflections (SSR), 3-level progressive linear HDR bloom, calibrated linear-space ACES filmic tone mapping (deep contrast, zero CRT washout), speed-reactive radial motion blur, CAS sharpening, anisotropic filtering with negative LOD bias, and HD PNG texture packs. Menus stay razor-sharp and true-to-color.
+- **`enhanced`** *(default)*: Enables the Next-Gen Full HD OpenGL 3.3 / GLES 3.0 pipeline on the real game — true native 1920×1080+ widescreen FBO (zero pillarbox bars, 1:1 square pixels up to 21:9/20:9), Hardware 4x MSAA + `RGBA16F` HDR framebuffer, texel-space adaptive texture sharpening + Sobel normal mapping, UV-locked micro-detail synthesis (asphalt grit, stone & metallic car paint depth), hemisphere sky/ground lighting + clearcoat horizon reflections, Glide-depth-calibrated SSAO contact shadows and Screen-Space Road Reflections (SSR), 3-level progressive linear HDR bloom, calibrated linear-space ACES filmic tone mapping, speed-reactive radial motion blur, CAS sharpening, 16x anisotropic filtering, and HD PNG texture packs. Menus stay razor-sharp and true-to-color.
 - **`remaster`**: Activates the hybrid 3D PBR render engine (`src/remaster/`) during races (Cook-Torrance GGX + clearcoat metallic car paint, procedural IBL sky reflections, real-time directional PCF shadow mapping, animated steering/spinning wheels, dynamic headlights and brake lights, and wet-asphalt rain reflections) while compositing the original 2D HUD, menus, and cockpit on top.
 
 ### HD Texture Packs & Modern 3D Models (`.glb`)
@@ -140,13 +151,19 @@ dump_textures = false         # export original textures to textures/dump/<hash>
 
 - Native C++ port for 32/64-bit little-endian CPUs, with the Win32/Glide
   wrapper replaced by C++20 and SDL3.
+- True native Full HD (`1920×1080`+) and edge-to-edge Hor+ widescreen rendering
+  (`display_mode = 3` by default, up to `2.4:1` for 16:9, 16:10, 20:9 Android,
+  and 21:9 ultrawide displays) with zero pillarbox bars and independent X/Y
+  pixel scaling.
 - Modern OpenGL 3.3 / OpenGL ES 3.0 context support with automatic fallback to
   OpenGL 2.0 / OpenGL ES 2.0, native non-power-of-two texture dimensions,
-  16 MiB host texture heap, mipmapping, anisotropic filtering (up to 16x), and
-  negative mip LOD bias.
-- Configurable multi-pass post-processing pipeline: FXAA, separable Gaussian
-  bloom, contrast-adaptive sharpening (CAS), speed-reactive radial motion blur,
-  ACES/Reinhard tone mapping, and internal supersampling (`render_scale`).
+  16 MiB host texture heap, mipmapping, 16x anisotropic filtering, and negative
+  mip LOD bias.
+- Next-Gen per-pixel lighting & material pipeline: adaptive texel sharpening,
+  Sobel normal mapping, UV-locked micro-detail, hemisphere lighting, clearcoat
+  sky/horizon reflections, depth-buffer SSAO, depth-aware SSR road reflections,
+  3-level linear HDR bloom, speed-reactive radial motion blur, ACES/Reinhard
+  tone mapping, CAS sharpening, and internal supersampling (`render_scale`).
 - Hash-based HD PNG texture replacement (`textures/<hash>.png`) and texture
   dumping (`textures/dump/<hash>.png`).
 - Hybrid 3D PBR remaster engine (`render_mode = "remaster"`) with `.geo`,
@@ -161,7 +178,6 @@ dump_textures = false         # export original textures to textures/dump/<hash>
 - Keyboard, mouse, game controller with force feedback, touch input and TCP network
   play. Serial/modem and IPX legacy paths were removed.
 - Language selection for the six original game languages.
-- Widescreen `display_mode = 3` is experimental.
 
 ## Function keys in-game
 

@@ -135,17 +135,19 @@ VARY_IN vec2 vTexCoord;
 
 uniform sampler2D uDepth;
 uniform vec2 uTexelSize;
+uniform float uAspect;
 
 float glideViewZ(float d)
 {
-    return 1.0 / max(1.0 - d, 0.0004);
+    return 1.0 / max(1.0 - d, 0.00004);
 }
 
 vec3 viewPosFromDepth(vec2 uv, float d)
 {
     float z = glideViewZ(d);
     vec2 ndc = uv * 2.0 - 1.0;
-    return vec3(ndc.x * z * 0.78, ndc.y * z * 0.585, -z);
+    float aspect = max(uAspect, 1.0);
+    return vec3(ndc.x * z * (0.585 * aspect), ndc.y * z * 0.585, -z);
 }
 
 float hash12(vec2 p)
@@ -158,8 +160,8 @@ float hash12(vec2 p)
 void main()
 {
     float centerD = TEX2D(uDepth, vTexCoord).r;
-    /* Ignore sky/cleared background and near 2D HUD overlays. */
-    if (centerD >= 0.998 || centerD <= 0.025)
+    /* Ignore cleared sky background (W > 10000) and near 2D HUD overlays (W < 1.02). */
+    if (centerD >= 0.9999 || centerD <= 0.02)
     {
         FRAG_OUT = vec4(1.0, 1.0, 1.0, 1.0);
         return;
@@ -180,15 +182,17 @@ void main()
                     ? viewPosFromDepth(vTexCoord + vec2(0.0, uTexelSize.y), dT) - centerPos
                     : centerPos - viewPosFromDepth(vTexCoord - vec2(0.0, uTexelSize.y), dB);
 
-    vec3 normal = normalize(cross(posX, posY));
+    vec3 rawN = cross(posX, posY);
+    vec3 normal = length(rawN) > 0.00001 ? normalize(rawN) : vec3(0.0, 0.0, 1.0);
     if (normal.z < 0.0)
     {
         normal = -normal;
     }
 
+    float aspect = max(uAspect, 1.0);
     float angleOffset = hash12(gl_FragCoord.xy) * 6.2831853;
-    float screenRadius = clamp(0.16 / max(centerZ, 1.5), 0.005, 0.026);
-    float maxRange = clamp(centerZ * 0.22, 0.4, 18.0);
+    float screenRadius = clamp(1.25 / max(centerZ, 4.0), 0.008, 0.032);
+    float maxRange = clamp(centerZ * 0.24, 0.5, 450.0);
 
     float occ = 0.0;
     for (int i = 0; i < 8; ++i)
@@ -196,9 +200,10 @@ void main()
         float fi = float(i);
         float angle = angleOffset + fi * 2.3999632; /* Golden angle */
         float r = screenRadius * (0.28 + 0.72 * ((fi + 0.5) / 8.0));
-        vec2 sampleUv = clamp(vTexCoord + vec2(cos(angle), sin(angle)) * r, vec2(0.001), vec2(0.999));
+        vec2 offset = vec2(cos(angle) / aspect, sin(angle)) * r;
+        vec2 sampleUv = clamp(vTexCoord + offset, vec2(0.001), vec2(0.999));
         float sampleD = TEX2D(uDepth, sampleUv).r;
-        if (sampleD >= 0.998 || sampleD <= 0.025)
+        if (sampleD >= 0.9999 || sampleD <= 0.02)
         {
             continue;
         }
@@ -206,13 +211,13 @@ void main()
         float dist = length(diff);
         if (dist > 0.001 && dist < maxRange)
         {
-            float ndot = max(dot(normal, diff / dist) - 0.14, 0.0);
+            float ndot = max(dot(normal, diff / dist) - 0.12, 0.0);
             float atten = 1.0 - (dist / maxRange);
             occ += ndot * atten * atten;
         }
     }
 
-    float ao = clamp(1.0 - (occ / 8.0) * 2.15, 0.18, 1.0);
+    float ao = clamp(1.0 - (occ / 8.0) * 2.45, 0.16, 1.0);
     FRAG_OUT = vec4(ao, ao, ao, 1.0);
 }
 )";
@@ -228,6 +233,7 @@ uniform vec2 uDirection;
 void main()
 {
     float centerD = TEX2D(uDepth, vTexCoord).r;
+    float centerW = 1.0 / max(1.0 - centerD, 0.00004);
     float centerAo = TEX2D(uAo, vTexCoord).r;
     float sum = centerAo * 0.30;
     float wSum = 0.30;
@@ -240,8 +246,10 @@ void main()
         }
         vec2 uv = clamp(vTexCoord + uDirection * float(i), vec2(0.001), vec2(0.999));
         float d = TEX2D(uDepth, uv).r;
+        float sampleW = 1.0 / max(1.0 - d, 0.00004);
         float ao = TEX2D(uAo, uv).r;
-        float depthWeight = exp(-abs(d - centerD) * 420.0);
+        float relDiff = abs(sampleW - centerW) / max(centerW, 1.0);
+        float depthWeight = exp(-relDiff * 14.0);
         float spatial = (i == -1 || i == 1) ? 0.24 : 0.11;
         float w = spatial * depthWeight;
         sum += ao * w;
@@ -378,17 +386,20 @@ vec3 applyRadialSpeedBlur(vec3 baseLinear, vec2 uv, float strength)
 vec3 sampleRoadSsr(vec2 uv, float centerD, float ssrStrength, float rainFactor)
 {
     /* Road/asphalt sits in lower portion of screen with valid non-HUD, non-sky depth. */
-    if (uv.y > 0.54 || centerD <= 0.03 || centerD >= 0.985)
+    if (uv.y > 0.56 || centerD <= 0.02 || centerD >= 0.9996)
     {
         return vec3(0.0);
     }
 
-    /* Reconstruct rough surface slope from vertical depth derivative:
-     * flat road slopes steadily farther away as uv.y increases. */
-    float dUp = TEX2D(uDepth, uv + vec2(0.0, uTexelSize.y * 2.0)).r;
-    float dDown = TEX2D(uDepth, uv - vec2(0.0, uTexelSize.y * 2.0)).r;
-    float slope = dUp - dDown;
-    if (slope <= 0.00008 || slope > 0.035)
+    /* Reconstruct surface slope in linear W space (W = 1 / (1 - depth)):
+     * flat road slopes steadily farther away as uv.y increases (wUp > wDown). */
+    float wCenter = 1.0 / max(1.0 - centerD, 0.00004);
+    float dUp = TEX2D(uDepth, uv + vec2(0.0, uTexelSize.y * 3.0)).r;
+    float dDown = TEX2D(uDepth, uv - vec2(0.0, uTexelSize.y * 3.0)).r;
+    float wUp = 1.0 / max(1.0 - dUp, 0.00004);
+    float wDown = 1.0 / max(1.0 - dDown, 0.00004);
+    float relSlope = (wUp - wDown) / max(wCenter, 1.0);
+    if (relSlope <= 0.004 || relSlope > 0.45)
     {
         return vec3(0.0);
     }
@@ -399,17 +410,18 @@ vec3 sampleRoadSsr(vec2 uv, float centerD, float ssrStrength, float rainFactor)
     for (int stepIdx = 1; stepIdx <= 8; ++stepIdx)
     {
         float t = float(stepIdx) / 8.0;
-        vec2 sampleUv = vec2(uv.x, uv.y + t * (0.14 + 0.16 * rainFactor));
+        vec2 sampleUv = vec2(uv.x, uv.y + t * (0.16 + 0.18 * rainFactor));
         if (sampleUv.y >= 0.96)
         {
             break;
         }
         float sampleD = TEX2D(uDepth, sampleUv).r;
-        /* Reflect objects at similar or slightly further depth (cars, lights, trees, sky). */
-        if (sampleD >= centerD - 0.015)
+        float sampleW = 1.0 / max(1.0 - sampleD, 0.00004);
+        /* Reflect objects at similar or further linear distance (cars, lights, buildings, sky). */
+        if (sampleW >= wCenter * 0.88)
         {
             vec3 sampleLin = srgbToLinearHdr(TEX2D(uSource, sampleUv).rgb);
-            float w = (1.0 - t * 0.65);
+            float w = (1.0 - t * 0.60);
             reflAccum += sampleLin * w;
             hitWeight += w;
         }
@@ -421,8 +433,8 @@ vec3 sampleRoadSsr(vec2 uv, float centerD, float ssrStrength, float rainFactor)
     }
 
     /* Grazing-angle Fresnel: strongest in mid-distance road, soft near bottom edge. */
-    float horizonFade = smoothstep(0.54, 0.34, uv.y) * smoothstep(0.02, 0.14, uv.y);
-    float wetness = mix(0.28, 0.72, rainFactor);
+    float horizonFade = smoothstep(0.56, 0.34, uv.y) * smoothstep(0.02, 0.14, uv.y);
+    float wetness = mix(0.24, 0.68, rainFactor);
     return (reflAccum / hitWeight) * (ssrStrength * wetness * horizonFade);
 }
 
@@ -472,7 +484,7 @@ void main()
     float centerD = hasDepth ? TEX2D(uDepth, vTexCoord).r : 1.0;
 
     /* Apply Depth-Buffer SSAO contact shadows on 3D geometry only. */
-    if (hasAo && uFlags1.y > 0.001 && centerD > 0.025 && centerD < 0.998)
+    if (hasAo && uFlags1.y > 0.001 && centerD > 0.02 && centerD < 0.9999)
     {
         float ao = TEX2D(uAo, vTexCoord).r;
         linearCol *= mix(1.0, ao, uFlags1.y);
@@ -720,6 +732,7 @@ bool PostProcessPipeline::initialize(const platform::GlApi& api, platform::GlApi
     m_ssaoUv = m_api->getAttribLocation(m_ssaoProgram, "aTexCoord");
     m_ssaoDepth = m_api->getUniformLocation(m_ssaoProgram, "uDepth");
     m_ssaoTexelSize = m_api->getUniformLocation(m_ssaoProgram, "uTexelSize");
+    m_ssaoAspect = m_api->getUniformLocation(m_ssaoProgram, "uAspect");
 
     m_ssaoBlurPos = m_api->getAttribLocation(m_ssaoBlurProgram, "aPosition");
     m_ssaoBlurUv = m_api->getAttribLocation(m_ssaoBlurProgram, "aTexCoord");
@@ -916,6 +929,10 @@ void PostProcessPipeline::execute(
         m_api->bindTexture(GL_TEXTURE_2D, depthTexture);
         m_api->uniform1i(m_ssaoDepth, 0);
         m_api->uniform2f(m_ssaoTexelSize, 1.0F / static_cast<float>(aoW), 1.0F / static_cast<float>(aoH));
+        if (m_ssaoAspect >= 0)
+        {
+            m_api->uniform1f(m_ssaoAspect, static_cast<float>(sourceWidth) / static_cast<float>(sourceHeight));
+        }
         drawFullscreenQuad(m_ssaoPos, m_ssaoUv);
 
         /* Horizontal edge-aware blur: aoFbo[0] -> aoFbo[1]. */

@@ -71,7 +71,7 @@ private:
     void restoreProgram();
     void setGameVertexPointers(const BatchVertex* vertices);
 
-    void recreateTarget(int height);
+    void recreateTarget(std::int32_t width, std::int32_t height);
     void destroyTarget();
     bool checkTarget();
     bool createMirrorTargets(std::int32_t width, std::int32_t height);
@@ -107,6 +107,8 @@ private:
     GLint m_gameFogEnabled = -1;
     GLint m_gameFogColor = -1;
     GLint m_gameEnhancedLighting = -1;
+    GLint m_gameAspect = -1;
+    GLint m_gameDepthWrite = -1;
 
     GLuint m_displayVertexShader = 0;
     GLuint m_displayFragmentShader = 0;
@@ -140,6 +142,7 @@ private:
     GLuint m_mirrorColorTextures[MIRROR_TARGET_COUNT] = {};
     GLuint m_mirrorDepthBuffers[MIRROR_TARGET_COUNT] = {};
     std::int32_t m_activeTarget = 0;
+    std::int32_t m_targetWidth = 0;
     std::int32_t m_targetHeight = 0;
     std::int32_t m_windowWidth = 0;
     std::int32_t m_windowHeight = 0;

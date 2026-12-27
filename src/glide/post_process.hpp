@@ -107,6 +107,7 @@ private:
     GLint m_ssaoUv = -1;
     GLint m_ssaoDepth = -1;
     GLint m_ssaoTexelSize = -1;
+    GLint m_ssaoAspect = -1;
 
     /* Edge-preserving SSAO blur */
     GLuint m_ssaoBlurFragmentShader = 0;

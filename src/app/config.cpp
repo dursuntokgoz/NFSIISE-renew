@@ -35,8 +35,9 @@ constexpr std::string_view CONFIG_HEADER = "# NFS II SE configuration\n"
                                             "# language: auto (system language, English fallback), english, german, french, spanish, italian or swedish\n"
                                             "# video.renderer: auto, opengl2 or gles2\n"
                                             "# video.start_fullscreen: start in desktop fullscreen (Alt+Enter toggles)\n"
-                                            "# video.display_mode: 0 = integer scaling 640x480, 1 = bilinear scaled 640x480 (4:3), 2 = 4:3 aspect fit (default), 3 = experimental widescreen hor+ (max 1.9:1)\n"
-                                            "# graphics.render_mode: classic (original GL2 look), enhanced (FXAA/Bloom/ACES/AF/HD textures), remaster (3D PBR when available)\n"
+                                            "# video.full_hd: render internally at native Full HD (minimum 1920x1080 on desktop, native pixels on 1440p/4K/mobile)\n"
+                                            "# video.display_mode: 0 = integer scaling 640x480, 1 = bilinear scaled 640x480 (4:3), 2 = 4:3 aspect fit, 3 = Full HD widescreen hor+ (default, fills 16:9 / 20:9 / 21:9)\n"
+                                            "# graphics.render_mode: classic (original GL2 look), enhanced (Next-Gen GL 3.3 / GLES 3.0 lighting/SSAO/SSR/Bloom/ACES/AF/HD), remaster (3D PBR when available)\n"
                                             "# graphics.render_scale: internal supersampling multiplier (1.0 .. 2.0)\n"
                                             "# graphics.tone_mapping: none, aces or reinhard\n"
                                             "# graphics.anisotropy: 1, 2, 4, 8 or 16\n"
@@ -345,6 +346,7 @@ toml::table configTable(const Config& config)
 
     toml::table video;
     video.insert_or_assign("display_mode", static_cast<std::int64_t>(config.displayMode));
+    video.insert_or_assign("full_hd", config.fullHd);
     video.insert_or_assign("renderer", config.renderer);
     video.insert_or_assign("start_fullscreen", config.startFullscreen);
     video.insert_or_assign("vsync", config.vsync);
@@ -437,7 +439,7 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
 
     if (const toml::table* video = section(root, "video", warnings))
     {
-        warnUnknownKeys(*video, "video", {"renderer", "start_fullscreen", "vsync", "display_mode"}, warnings);
+        warnUnknownKeys(*video, "video", {"renderer", "start_fullscreen", "vsync", "full_hd", "display_mode"}, warnings);
 
         const std::string defaultRenderer = config.renderer;
         config.renderer = readString(*video, "renderer", config.renderer, "video", warnings);
@@ -449,6 +451,7 @@ void applyRoot(const toml::table& root, Config& config, std::vector<std::string>
 
         config.startFullscreen = readBool(*video, "start_fullscreen", config.startFullscreen, "video", warnings);
         config.vsync = readBool(*video, "vsync", config.vsync, "video", warnings);
+        config.fullHd = readBool(*video, "full_hd", config.fullHd, "video", warnings);
         config.displayMode = static_cast<int>(readIntRange(
             *video,
             "display_mode",
@@ -606,7 +609,7 @@ bool writeConfigFile(const std::filesystem::path& path, std::string_view text)
     return static_cast<bool>(file);
 }
 
-Config parseConfigText(std::string_view text, std::vector<std::string>& warnings, bool* schemaMatches)
+Config parseConfigText(std::string_view text, std::vector<std::string>& warnings, bool* schemaMatches, bool* hasFullHdKey = nullptr)
 {
     Config config{};
 
@@ -618,6 +621,12 @@ Config parseConfigText(std::string_view text, std::vector<std::string>& warnings
     catch (const toml::parse_error& error)
     {
         throw std::runtime_error(std::string("TOML parse error: ") + error.what());
+    }
+
+    if (hasFullHdKey != nullptr)
+    {
+        const toml::table* videoTable = root.get_as<toml::table>("video");
+        *hasFullHdKey = videoTable != nullptr && videoTable->get("full_hd") != nullptr;
     }
 
     applyRoot(root, config, warnings);
@@ -704,9 +713,10 @@ void loadConfig()
     else if (const std::optional<std::string> fileText = readConfigFile(path))
     {
         bool schemaMatches = true;
+        bool hasFullHdKey = false;
         try
         {
-            loaded = parseConfigText(*fileText, warnings, &schemaMatches);
+            loaded = parseConfigText(*fileText, warnings, &schemaMatches, &hasFullHdKey);
         }
         catch (const std::runtime_error& parseError)
         {
@@ -714,6 +724,12 @@ void loadConfig()
             std::fprintf(stderr, "config: %s\n", message.c_str());
             SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need For Speed II SE", message.c_str(), nullptr);
             std::exit(1);
+        }
+        /* One-time migration for configs generated before Full HD widescreen became default. */
+        if (!hasFullHdKey && loaded.displayMode == DISPLAY_MODE_ASPECT_4_3)
+        {
+            loaded.displayMode = DISPLAY_MODE_WIDESCREEN;
+            schemaMatches = false;
         }
         if (!schemaMatches && !writeConfigFile(path, serializeConfig(loaded)))
         {

@@ -97,6 +97,29 @@ uniform float uTextureEnabled;
 uniform float uFogEnabled;
 uniform vec3 uFogColor;
 uniform float uEnhancedLighting;
+uniform float uAspect;
+uniform float uDepthWrite;
+
+#if NFS_MODERN_GL
+float hash21(vec2 p)
+{
+    vec2 q = fract(p * vec2(123.34, 456.21));
+    q += dot(q, q + 45.32);
+    return fract(q.x * q.y);
+}
+
+float valueNoise(vec2 p)
+{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+#endif
 
 void main()
 {
@@ -110,13 +133,19 @@ void main()
     }
 
 #if NFS_MODERN_GL
-    /* Next-Gen Per-Pixel 3D Normal, Micro-Bump Relief, Directional Sun Specular,
-     * Fresnel Sky Reflection & Selective HDR Light Emission on real 3D geometry.
-     * Excludes 2D menus/HUD (where uFogEnabled == 0 or oow >= 0.92). */
-    if (uEnhancedLighting > 0.5 && uFogEnabled > 0.5 && vTexCoord.z > 0.0005 && vTexCoord.z < 0.92)
+    /* Next-Gen Full HD Per-Pixel Material & Lighting Engine on real 3D geometry:
+     *  - True aspect-aware view-space normal reconstruction for Glide 1/W depth
+     *  - Adaptive texel-space sharpening + Sobel normal mapping from neighbor texels
+     *  - UV-locked procedural micro-detail (asphalt grain, stone, paint depth)
+     *  - Material-aware hemisphere sky/ground lighting + clearcoat horizon reflections
+     *  - Selective HDR emissive lift for headlights, brake lights & sun glints
+     * Excludes 2D menus/HUD (oow >= 0.94) and far skybox (oow <= 0.00004). */
+    if (uEnhancedLighting > 0.5 && (uFogEnabled > 0.5 || uDepthWrite > 0.5) && vTexCoord.z > 0.00004 && vTexCoord.z < 0.94)
     {
-        float viewZ = clamp(1.0 / max(vTexCoord.z, 0.0005), 0.5, 4000.0);
-        vec3 viewPos = vec3(vNdcPos.x * viewZ * 0.78, vNdcPos.y * viewZ * 0.585, -viewZ);
+        float oow = max(vTexCoord.z, 0.00004);
+        float viewZ = clamp(1.0 / oow, 0.5, 25000.0);
+        float aspect = max(uAspect, 1.0);
+        vec3 viewPos = vec3(vNdcPos.x * viewZ * (0.585 * aspect), vNdcPos.y * viewZ * 0.585, -viewZ);
 
         vec3 dpx = dFdx(viewPos);
         vec3 dpy = dFdy(viewPos);
@@ -128,39 +157,147 @@ void main()
             geoN = -geoN;
         }
 
-        /* Micro-surface bump perturbation derived from texture luminance gradient. */
-        float texLuma = dot(result.rgb, vec3(0.299, 0.587, 0.114));
-        float nearMask = clamp(1.0 - viewZ / 220.0, 0.0, 1.0);
+        float fogVis = mix(1.0, clamp(vFog, 0.0, 1.0), uFogEnabled);
+        float lightFade = fogVis * smoothstep(10000.0, 80.0, viewZ);
+        float detailFade = fogVis * smoothstep(2600.0, 30.0, viewZ);
+
         vec3 txDir = length(dpx) > 0.00001 ? normalize(dpx) : vec3(1.0, 0.0, 0.0);
         vec3 tyDir = length(dpy) > 0.00001 ? normalize(dpy) : vec3(0.0, 1.0, 0.0);
-        vec3 bump = (txDir * dFdx(texLuma) + tyDir * dFdy(texLuma)) * (1.25 * nearMask);
-        vec3 N = normalize(geoN - clamp(bump, vec3(-0.30), vec3(0.30)));
 
+        vec3 bumpOffset = vec3(0.0);
+        float microGrain = 0.0;
+
+        if (uTextureEnabled > 0.5 && detailFade > 0.01)
+        {
+            vec2 texSize = vec2(textureSize(uTextureSampler, 0));
+            if (texSize.x >= 8.0 && texSize.y >= 8.0)
+            {
+                vec2 invTex = 1.0 / texSize;
+                vec2 uvL = clamp(uv - vec2(invTex.x, 0.0), vec2(0.002), vec2(0.998));
+                vec2 uvR = clamp(uv + vec2(invTex.x, 0.0), vec2(0.002), vec2(0.998));
+                vec2 uvD = clamp(uv - vec2(0.0, invTex.y), vec2(0.002), vec2(0.998));
+                vec2 uvU = clamp(uv + vec2(0.0, invTex.y), vec2(0.002), vec2(0.998));
+
+                vec3 cL = TEX2D(uTextureSampler, uvL).rgb;
+                vec3 cR = TEX2D(uTextureSampler, uvR).rgb;
+                vec3 cD = TEX2D(uTextureSampler, uvD).rgb;
+                vec3 cU = TEX2D(uTextureSampler, uvU).rgb;
+
+                /* Eliminate bilinear blur on low-res 1997 textures with halo-free adaptive sharpening. */
+                vec3 blur4 = (cL + cR + cD + cU) * 0.25;
+                vec3 localMin = min(texel.rgb, min(min(cL, cR), min(cD, cU)));
+                vec3 localMax = max(texel.rgb, max(max(cL, cR), max(cD, cU)));
+                vec3 crispTex = clamp(texel.rgb + (texel.rgb - blur4) * 0.65, localMin * 0.94, localMax * 1.06);
+                result.rgb = mix(result.rgb, vColor.rgb * crispTex, detailFade * 0.85);
+
+                /* Texel-space Sobel normal relief for car seams, grilles, bricks, road markings & rocks. */
+                float lL = dot(cL, vec3(0.299, 0.587, 0.114));
+                float lR = dot(cR, vec3(0.299, 0.587, 0.114));
+                float lD = dot(cD, vec3(0.299, 0.587, 0.114));
+                float lU = dot(cU, vec3(0.299, 0.587, 0.114));
+                float gradU = lR - lL;
+                float gradV = lU - lD;
+
+                vec2 duvX = dFdx(uv);
+                vec2 duvY = dFdy(uv);
+                float det = duvX.x * duvY.y - duvX.y * duvY.x;
+                vec3 tangU = txDir;
+                vec3 tangV = tyDir;
+                if (abs(det) > 0.0000001)
+                {
+                    float invDet = 1.0 / det;
+                    vec3 rawT = (dpx * duvY.y - dpy * duvX.y) * invDet;
+                    vec3 rawB = (dpy * duvX.x - dpx * duvY.x) * invDet;
+                    if (length(rawT) > 0.00001 && length(rawB) > 0.00001)
+                    {
+                        tangU = normalize(rawT);
+                        tangV = normalize(rawB);
+                    }
+                }
+                bumpOffset = (tangU * gradU + tangV * gradV) * (1.15 * detailFade);
+
+                /* UV-locked 2-octave micro-detail (breaks up flat low-res texels without screen swimming). */
+                float uvFootprint = max(length(duvX * texSize), length(duvY * texSize));
+                float mipFade = clamp(1.0 - uvFootprint * 0.70, 0.0, 1.0) * detailFade;
+                if (mipFade > 0.01)
+                {
+                    vec2 detailUv = uv * texSize;
+                    float n0 = valueNoise(detailUv * 3.0);
+                    float n1 = valueNoise(detailUv * 7.5);
+                    float nR = valueNoise(detailUv * 3.0 + vec2(0.35, 0.0));
+                    float nU = valueNoise(detailUv * 3.0 + vec2(0.0, 0.35));
+                    microGrain = ((n0 * 0.65 + n1 * 0.35) - 0.5) * mipFade;
+                    bumpOffset += (tangU * (nR - n0) + tangV * (nU - n0)) * (0.42 * mipFade);
+                }
+            }
+        }
+        else if (detailFade > 0.01)
+        {
+            float texLuma = dot(result.rgb, vec3(0.299, 0.587, 0.114));
+            bumpOffset = (txDir * dFdx(texLuma) + tyDir * dFdy(texLuma)) * (1.10 * detailFade);
+        }
+
+        vec3 N = normalize(geoN - clamp(bumpOffset, vec3(-0.38), vec3(0.38)));
         vec3 V = normalize(-viewPos);
-        vec3 L = normalize(vec3(0.36, 0.78, 0.51));
+        vec3 L = normalize(vec3(0.36, 0.74, 0.56));
         vec3 H = normalize(V + L);
 
+        float maxCh = max(result.r, max(result.g, result.b));
+        float minCh = min(result.r, min(result.g, result.b));
+        float sat = (maxCh - minCh) / max(maxCh, 0.001);
+        float luma = dot(result.rgb, vec3(0.299, 0.587, 0.114));
+
+        /* Material classification: glossy car paint/glass/chrome vs asphalt road vs matte foliage. */
+        float isHorizontal = smoothstep(0.62, 0.88, abs(geoN.y));
+        float isFoliage = smoothstep(0.04, 0.15, result.g - max(result.r, result.b)) * (1.0 - smoothstep(0.55, 0.85, maxCh));
+        float isAsphalt = isHorizontal * (1.0 - smoothstep(0.14, 0.32, sat)) * smoothstep(0.04, 0.65, maxCh) * (1.0 - isFoliage);
+        float isGlossy = clamp(
+            (1.0 - isFoliage) * (smoothstep(0.18, 0.52, sat) * 0.82 + (1.0 - isHorizontal) * 0.42 + smoothstep(0.52, 0.88, maxCh) * 0.22)
+            - isAsphalt * 0.42,
+            0.08,
+            0.95);
+
+        /* Subtle micro-grain albedo variation (stronger on asphalt/stone, subtle on glossy car paint). */
+        float grainStrength = mix(0.14, 0.03, isGlossy) + isAsphalt * 0.08;
+        result.rgb = max(result.rgb * (1.0 + microGrain * grainStrength), vec3(0.0));
+
+        float fogLuma = dot(uFogColor, vec3(0.299, 0.587, 0.114));
+        float nightFactor = smoothstep(0.14, 0.04, fogLuma) * uFogEnabled;
+
+        /* Physically-inspired Hemisphere Sky/Ground ambient + warm directional Sun key light. */
         float NdotL = max(dot(N, L), 0.0);
         float NdotV = max(dot(N, V), 0.001);
         float NdotH = max(dot(N, H), 0.0);
 
-        /* Subtle directional relief (deepens shadowed faces, preserves rich contrast). */
-        float relief = mix(0.86, 1.07, NdotL);
-        /* Crisp specular glint on bright/angled surfaces (car paint, chrome, wet road). */
-        float fresnel = pow(1.0 - NdotV, 4.0);
-        float spec = pow(NdotH, 48.0) * (0.14 + 0.28 * smoothstep(0.25, 0.85, texLuma));
-        vec3 skyTint = mix(vec3(0.38, 0.54, 0.76), uFogColor, 0.50);
+        float hemiT = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+        vec3 skyAmb = mix(vec3(0.76, 0.84, 0.96), vec3(0.20, 0.26, 0.40), nightFactor);
+        vec3 gndAmb = mix(vec3(0.42, 0.41, 0.40), vec3(0.12, 0.13, 0.16), nightFactor);
+        vec3 sunCol = mix(vec3(1.12, 1.06, 0.96), vec3(0.42, 0.48, 0.66), nightFactor);
+        vec3 hemiLight = mix(gndAmb, skyAmb, hemiT) * 0.66 + sunCol * (0.44 * NdotL);
+        result.rgb *= mix(vec3(1.0), hemiLight, 0.78 * lightFade);
 
-        result.rgb = result.rgb * relief
-                     + vec3(1.0, 0.96, 0.88) * (spec * nearMask * 0.38)
-                     + skyTint * (fresnel * nearMask * 0.12);
+        /* Procedural Clearcoat Sky / Horizon / Ground Environment Reflection (automotive metallic sheen). */
+        vec3 R = reflect(-V, N);
+        float rUp = clamp(R.y, -1.0, 1.0);
+        vec3 envHorizon = mix(vec3(0.68, 0.78, 0.90), uFogColor, 0.45);
+        vec3 envSky = mix(envHorizon, vec3(0.18, 0.40, 0.78), pow(max(rUp, 0.0), 0.55));
+        vec3 envGround = mix(vec3(0.13, 0.13, 0.15), vec3(0.25, 0.24, 0.22), smoothstep(-0.6, 0.0, rUp));
+        vec3 envCol = rUp >= 0.0 ? envSky : envGround;
+        float horizonBand = exp(-abs(rUp) * 14.0);
+        envCol += mix(vec3(0.42, 0.46, 0.52), vec3(0.10, 0.14, 0.22), nightFactor) * horizonBand;
+        envCol *= mix(1.0, 0.30, nightFactor);
 
-        /* Selective HDR emissive lift for true bright lights (headlights, brake lights, sun glint). */
-        float maxCh = max(result.r, max(result.g, result.b));
-        float minCh = min(result.r, min(result.g, result.b));
-        float sat = (maxCh - minCh) / max(maxCh, 0.001);
-        float lightPeak = smoothstep(0.86, 1.0, maxCh) * (0.40 + 0.60 * sat);
-        result.rgb += result.rgb * (lightPeak * 0.70 * nearMask);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 4.0);
+        float broadSpec = pow(NdotH, 18.0) * (isGlossy * 0.16);
+        float sharpSpec = pow(NdotH, 92.0) * (0.14 + 0.46 * isGlossy) * (0.45 + 0.55 * smoothstep(0.18, 0.80, luma));
+
+        result.rgb += envCol * (fresnel * isGlossy * 0.52 * lightFade)
+                      + mix(vec3(1.0), result.rgb, 0.45) * (broadSpec * lightFade)
+                      + sunCol * (sharpSpec * lightFade);
+
+        /* Selective HDR emissive lift for true bright lights (headlights, brake lights, neon, sun glint). */
+        float lightPeak = smoothstep(0.84, 1.0, maxCh) * (0.35 + 0.65 * sat);
+        result.rgb += result.rgb * (lightPeak * 0.85 * max(fogVis, 0.18));
     }
 #endif
 
@@ -547,6 +684,8 @@ bool GlBackend::createPrograms(std::string& error)
     m_gameFogEnabled = m_api->getUniformLocation(m_gameProgram, "uFogEnabled");
     m_gameFogColor = m_api->getUniformLocation(m_gameProgram, "uFogColor");
     m_gameEnhancedLighting = m_api->getUniformLocation(m_gameProgram, "uEnhancedLighting");
+    m_gameAspect = m_api->getUniformLocation(m_gameProgram, "uAspect");
+    m_gameDepthWrite = m_api->getUniformLocation(m_gameProgram, "uDepthWrite");
 
     if (!compileShader(GL_VERTEX_SHADER, vertexPreambleText + DISPLAY_VERTEX_BODY, m_displayVertexShader, error))
     {
@@ -573,6 +712,14 @@ bool GlBackend::createPrograms(std::string& error)
     if (m_gameEnhancedLighting >= 0)
     {
         m_api->uniform1f(m_gameEnhancedLighting, 0.0F);
+    }
+    if (m_gameAspect >= 0)
+    {
+        m_api->uniform1f(m_gameAspect, 16.0F / 9.0F);
+    }
+    if (m_gameDepthWrite >= 0)
+    {
+        m_api->uniform1f(m_gameDepthWrite, 1.0F);
     }
 
     m_api->useProgram(m_displayProgram);
@@ -637,18 +784,68 @@ bool GlBackend::syncWindowSize()
 
     const bool fixedTarget = nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_INTEGER_SCALING ||
                              nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_BILINEAR_640X480;
-    int targetHeight = fixedTarget ? 480 : std::min(width, height);
-    if (!fixedTarget && useEnhancedGraphics())
+    std::int32_t targetWidth = 640;
+    std::int32_t targetHeight = 480;
+    if (!fixedTarget)
     {
-        const float scale = std::clamp(nfs::app::config().graphics.renderScale, 1.0F, 2.0F);
-        targetHeight = std::min(4096, static_cast<int>(static_cast<float>(targetHeight) * scale + 0.5F));
+        const DisplayRect display = displayRectForMode(width, height, nfs::app::g_displayMode);
+        const std::int32_t baseWidth = display.width > 0 ? display.width : width;
+        const std::int32_t baseHeight = display.height > 0 ? display.height : height;
+
+        if (nfs::app::g_displayMode == nfs::app::DISPLAY_MODE_WIDESCREEN)
+        {
+            targetWidth = baseWidth;
+            targetHeight = baseHeight;
+#ifndef __ANDROID__
+            /* Guarantee at least true Full HD (1920x1080 or proportional widescreen) on desktop
+             * when video.full_hd is enabled, even in smaller windows or 768p laptops. */
+            if (useEnhancedGraphics() && nfs::app::config().fullHd && targetHeight < 1080)
+            {
+                const float aspect = static_cast<float>(baseWidth) / static_cast<float>(std::max<std::int32_t>(1, baseHeight));
+                targetHeight = 1080;
+                targetWidth = static_cast<std::int32_t>(static_cast<float>(targetHeight) * aspect + 0.5F);
+            }
+#endif
+        }
+        else
+        {
+            targetHeight = std::min(baseWidth, baseHeight);
+#ifndef __ANDROID__
+            if (useEnhancedGraphics() && nfs::app::config().fullHd && targetHeight < 1080)
+            {
+                targetHeight = 1080;
+            }
+#endif
+            targetWidth = (targetHeight * 4 + 1) / 3;
+        }
+
+        if (useEnhancedGraphics())
+        {
+            const float scale = std::clamp(nfs::app::config().graphics.renderScale, 1.0F, 2.0F);
+            if (scale > 1.001F)
+            {
+                targetWidth = static_cast<std::int32_t>(static_cast<float>(targetWidth) * scale + 0.5F);
+                targetHeight = static_cast<std::int32_t>(static_cast<float>(targetHeight) * scale + 0.5F);
+            }
+        }
+
+        /* Clamp safely to max 4096 on either axis while preserving aspect ratio. */
+        if (targetWidth > 4096 || targetHeight > 4096)
+        {
+            const float clampScale = std::min(
+                4096.0F / static_cast<float>(targetWidth),
+                4096.0F / static_cast<float>(targetHeight));
+            targetWidth = std::max<std::int32_t>(640, static_cast<std::int32_t>(static_cast<float>(targetWidth) * clampScale + 0.5F));
+            targetHeight = std::max<std::int32_t>(480, static_cast<std::int32_t>(static_cast<float>(targetHeight) * clampScale + 0.5F));
+        }
     }
-    if (targetHeight == m_targetHeight && m_framebuffer != 0)
+
+    if (targetWidth == m_targetWidth && targetHeight == m_targetHeight && m_framebuffer != 0)
     {
         return false;
     }
 
-    recreateTarget(targetHeight);
+    recreateTarget(targetWidth, targetHeight);
     return true;
 }
 
@@ -716,6 +913,7 @@ void GlBackend::destroyTarget()
         m_api->deleteFramebuffers(1, &m_framebuffer);
         m_framebuffer = 0;
     }
+    m_targetWidth = 0;
     m_targetHeight = 0;
 }
 
@@ -745,20 +943,19 @@ GLuint GlBackend::activeFramebuffer() const
 
 void GlBackend::resolveMsaaTarget()
 {
-    if (m_msaaFramebuffer == 0 || m_framebuffer == 0 || m_targetHeight <= 0 || m_api->blitFramebuffer == nullptr)
+    if (m_msaaFramebuffer == 0 || m_framebuffer == 0 || m_targetWidth <= 0 || m_targetHeight <= 0 || m_api->blitFramebuffer == nullptr)
     {
         return;
     }
 
-    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
     /* glBlitFramebuffer respects GL_SCISSOR_TEST; disable it so the full frame resolves. */
     m_api->disable(GL_SCISSOR_TEST);
     m_api->bindFramebuffer(GL_READ_FRAMEBUFFER_ENUM, m_msaaFramebuffer);
     m_api->bindFramebuffer(GL_DRAW_FRAMEBUFFER_ENUM, m_framebuffer);
-    m_api->blitFramebuffer(0, 0, targetWidth, m_targetHeight, 0, 0, targetWidth, m_targetHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    m_api->blitFramebuffer(0, 0, m_targetWidth, m_targetHeight, 0, 0, m_targetWidth, m_targetHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     if (m_depthTexture != 0)
     {
-        m_api->blitFramebuffer(0, 0, targetWidth, m_targetHeight, 0, 0, targetWidth, m_targetHeight, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        m_api->blitFramebuffer(0, 0, m_targetWidth, m_targetHeight, 0, 0, m_targetWidth, m_targetHeight, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
     }
     m_api->bindFramebuffer(GL_FRAMEBUFFER, m_framebuffer);
     m_api->enable(GL_SCISSOR_TEST);
@@ -806,11 +1003,11 @@ bool GlBackend::createMirrorTargets(std::int32_t width, std::int32_t height)
     return true;
 }
 
-void GlBackend::recreateTarget(int height)
+void GlBackend::recreateTarget(std::int32_t width, std::int32_t height)
 {
     destroyTarget();
 
-    const std::int32_t width = height * 4 / 3;
+    m_targetWidth = width;
     m_targetHeight = height;
 
     const bool enhanced = useEnhancedGraphics();
@@ -959,26 +1156,36 @@ void GlBackend::recreateTarget(int height)
     if (!createMirrorTargets(width, height))
     {
         destroyTarget();
+        return;
     }
+
+    std::printf(
+        "video: render target %dx%d (MSAA %dx, %s, Depth24=%s)\n",
+        m_targetWidth,
+        m_targetHeight,
+        m_activeMsaaSamples,
+        m_hdrTarget ? "RGBA16F" : "RGBA8",
+        m_depthTexture != 0 ? "yes" : "no");
 }
 
 void GlBackend::setClip(std::int32_t minX, std::int32_t minY, std::int32_t maxX, std::int32_t maxY)
 {
-    if (m_targetHeight == 0)
+    if (m_targetWidth == 0 || m_targetHeight == 0)
     {
         return;
     }
 
-    const float ratio = static_cast<float>(m_targetHeight) / 480.0F;
+    const float ratioX = static_cast<float>(m_targetWidth) / 640.0F;
+    const float ratioY = static_cast<float>(m_targetHeight) / 480.0F;
 
-    const std::int32_t scaledMinX = static_cast<std::int32_t>(static_cast<float>(minX) * ratio);
-    const std::int32_t scaledMinY = static_cast<std::int32_t>(static_cast<float>(minY) * ratio);
-    const std::int32_t scaledMaxX = static_cast<std::int32_t>(static_cast<float>(maxX) * ratio + 0.5F);
-    const std::int32_t scaledMaxY = static_cast<std::int32_t>(static_cast<float>(maxY) * ratio + 0.5F);
+    const std::int32_t scaledMinX = static_cast<std::int32_t>(static_cast<float>(minX) * ratioX);
+    const std::int32_t scaledMinY = static_cast<std::int32_t>(static_cast<float>(minY) * ratioY);
+    const std::int32_t scaledMaxX = static_cast<std::int32_t>(static_cast<float>(maxX) * ratioX + 0.5F);
+    const std::int32_t scaledMaxY = static_cast<std::int32_t>(static_cast<float>(maxY) * ratioY + 0.5F);
 
     setViewport(scaledMinX, m_targetHeight - scaledMaxY, scaledMaxX - scaledMinX, scaledMaxY - scaledMinY);
     setScissor(scaledMinX, m_targetHeight - scaledMaxY, scaledMaxX - scaledMinX, scaledMaxY - scaledMinY);
-    m_api->lineWidth(2.0F * ratio);
+    m_api->lineWidth(2.0F * ratioY);
 
     float matrix[16] = {};
     matrix[0] = 1.0F;
@@ -1000,8 +1207,8 @@ void GlBackend::setClip(std::int32_t minX, std::int32_t minY, std::int32_t maxX,
     matrix[13] = -static_cast<float>(scaledMaxY + scaledMinY) / topBottom;
     matrix[14] = -(farPlane + nearPlane) / farNear;
 
-    matrix[0] *= ratio;
-    matrix[5] *= ratio;
+    matrix[0] *= ratioX;
+    matrix[5] *= ratioY;
 
     if (m_currentProgram != m_gameProgram)
     {
@@ -1055,6 +1262,10 @@ void GlBackend::setDepthMask(bool enabled)
 {
     m_depthMask = enabled;
     m_api->depthMask(enabled ? GL_TRUE : GL_FALSE);
+    if (m_gameDepthWrite >= 0 && m_currentProgram == m_gameProgram)
+    {
+        m_api->uniform1f(m_gameDepthWrite, enabled ? 1.0F : 0.0F);
+    }
 }
 
 void GlBackend::setTextureEnabled(bool enabled)
@@ -1114,6 +1325,15 @@ void GlBackend::bindGameProgram()
                                     nfs::app::config().graphics.perPixelLighting &&
                                     nfs::remaster::sceneBridge().snapshot().inRace;
         m_api->uniform1f(m_gameEnhancedLighting, enableLighting ? 1.0F : 0.0F);
+    }
+    if (m_gameAspect >= 0 && m_targetHeight > 0)
+    {
+        const float aspect = static_cast<float>(m_targetWidth) / static_cast<float>(m_targetHeight);
+        m_api->uniform1f(m_gameAspect, aspect);
+    }
+    if (m_gameDepthWrite >= 0)
+    {
+        m_api->uniform1f(m_gameDepthWrite, m_depthMask ? 1.0F : 0.0F);
     }
 
     if (m_displayPosition >= 0)
@@ -1305,7 +1525,7 @@ bool GlBackend::swap()
     renderRemasterIfNeeded();
     resolveMsaaTarget();
 
-    if (useEnhancedGraphics() && m_postProcess.ready() && m_targetHeight > 0)
+    if (useEnhancedGraphics() && m_postProcess.ready() && m_targetWidth > 0 && m_targetHeight > 0)
     {
         m_api->bindFramebuffer(GL_FRAMEBUFFER, 0);
         m_api->disable(GL_DEPTH_TEST);
@@ -1359,11 +1579,10 @@ bool GlBackend::swap()
         settings.toneMappingMode = gfx.toneMapping == "reinhard" ? 2 : (gfx.toneMapping == "aces" ? 1 : 0);
         settings.gamma = m_gamma;
 
-        const std::int32_t targetWidth = m_targetHeight * 4 / 3;
         m_postProcess.execute(
             m_colorTexture,
             m_depthTexture,
-            targetWidth,
+            m_targetWidth,
             m_targetHeight,
             display.x,
             height - display.height - display.y,
@@ -1449,6 +1668,7 @@ void GlBackend::renderRemasterIfNeeded()
     if (m_remasterRenderedThisFrame ||
         nfs::app::config().graphics.renderMode != "remaster" ||
         !m_pbrRenderer.ready() ||
+        m_targetWidth <= 0 ||
         m_targetHeight <= 0 ||
         m_framebuffer == 0)
     {
@@ -1461,8 +1681,7 @@ void GlBackend::renderRemasterIfNeeded()
         return;
     }
 
-    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
-    m_pbrRenderer.renderScene(scene, mainFramebuffer(), targetWidth, m_targetHeight);
+    m_pbrRenderer.renderScene(scene, mainFramebuffer(), m_targetWidth, m_targetHeight);
     m_remasterRenderedThisFrame = true;
     m_currentProgram = 0;
     m_activeTextureUnit = TEXTURE_UNIT;
@@ -1796,9 +2015,8 @@ void GlBackend::drawOverlay(std::uint32_t texture, const OverlayVertex* vertices
     m_api->blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     m_api->depthMask(GL_FALSE);
 
-    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
-    setViewport(0, 0, targetWidth, m_targetHeight);
-    setScissor(0, 0, targetWidth, m_targetHeight);
+    setViewport(0, 0, m_targetWidth, m_targetHeight);
+    setScissor(0, 0, m_targetWidth, m_targetHeight);
 
     if (m_gamePosition >= 0)
     {
@@ -1897,8 +2115,7 @@ void GlBackend::setMirrorTarget(std::int32_t index)
     }
 
     const GLint scissorBox[4] = {m_scissor[0], m_scissor[1], m_scissor[2], m_scissor[3]};
-    const std::int32_t targetWidth = m_targetHeight * 4 / 3;
-    setScissor(0, 0, targetWidth, m_targetHeight);
+    setScissor(0, 0, m_targetWidth, m_targetHeight);
     m_api->clearColor(0.0F, 0.0F, 0.0F, 1.0F);
     if (m_kind == platform::GlApiKind::Es)
     {

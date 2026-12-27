@@ -641,15 +641,16 @@ TEST(GlideTest, ShutdownWithoutBackendIsSafe)
     EXPECT_EQ(grGlideShutdown(), 0);
 }
 
-TEST(WidescreenTest, ProjectionScaleWidensHorizontalFovUpToNineteenToTen)
+TEST(WidescreenTest, ProjectionScaleWidensHorizontalFovUpToUltrawide)
 {
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(640.0F, 480.0F), 1.0F);
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(800.0F, 600.0F), 1.0F);
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1280.0F, 720.0F), 0.75F);
     EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1920.0F, 1080.0F), 0.75F);
-    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(1600.0F, 800.0F), 0.7017544F);
-    EXPECT_FLOAT_EQ(nfs::game::widescreenProjectionScale(2560.0F, 1080.0F), 0.7017544F);
-    EXPECT_FLOAT_EQ(nfs::game::widescreenEffectiveAspect(2560.0F, 1080.0F), 1.9F);
+    EXPECT_NEAR(nfs::game::widescreenProjectionScale(2400.0F, 1080.0F), 0.6F, 1e-5F);
+    EXPECT_NEAR(nfs::game::widescreenProjectionScale(2560.0F, 1080.0F), 0.5625F, 1e-5F);
+    EXPECT_FLOAT_EQ(nfs::game::widescreenEffectiveAspect(3840.0F, 1080.0F), 2.4F);
+    EXPECT_NEAR(nfs::game::widescreenProjectionScale(3840.0F, 1080.0F), (4.0F / 3.0F) / 2.4F, 1e-5F);
 }
 
 TEST(GlideTest, TextureMemoryUsesExplicitDimensions)
@@ -1686,7 +1687,9 @@ TEST(ConfigTest, Defaults)
     EXPECT_EQ(config.renderer, "auto");
     EXPECT_TRUE(config.startFullscreen);
     EXPECT_TRUE(config.vsync);
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
+    EXPECT_TRUE(config.fullHd);
+    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(config.graphics.anisotropy, 16);
     EXPECT_FALSE(config.trackWindowFocus);
     EXPECT_EQ(config.network.port, 1030);
     EXPECT_EQ(config.joystick.axes[0][0], 0);
@@ -1708,6 +1711,7 @@ display_mode = 0
     EXPECT_EQ(config.renderer, "auto");
     EXPECT_TRUE(config.startFullscreen);
     EXPECT_TRUE(config.vsync);
+    EXPECT_TRUE(config.fullHd);
     EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_INTEGER_SCALING);
     EXPECT_FALSE(config.trackWindowFocus);
     EXPECT_EQ(config.network.port, 1030);
@@ -1741,6 +1745,7 @@ language = "german"
 renderer = "gles2"
 start_fullscreen = false
 vsync = false
+full_hd = false
 display_mode = 3
 
 [input]
@@ -1767,6 +1772,7 @@ port = 4000
     EXPECT_EQ(config.renderer, "gles2");
     EXPECT_FALSE(config.startFullscreen);
     EXPECT_FALSE(config.vsync);
+    EXPECT_FALSE(config.fullHd);
     EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
     EXPECT_TRUE(config.trackWindowFocus);
     EXPECT_TRUE(config.joystick.applyDeadzone);
@@ -1808,7 +1814,8 @@ port = 70000
     EXPECT_EQ(config.renderer, "auto");
     EXPECT_TRUE(config.startFullscreen);
     EXPECT_TRUE(config.vsync);
-    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
+    EXPECT_TRUE(config.fullHd);
+    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
     EXPECT_EQ(config.joystick.axes[0][0], 0);
     EXPECT_EQ(config.joystick.axes[0][1], 1);
     EXPECT_EQ(config.joystick.escapeButton[0], -1);
@@ -1828,6 +1835,7 @@ TEST(ConfigTest, SerializedDefaultsRoundTrip)
     EXPECT_EQ(config.renderer, defaults.renderer);
     EXPECT_EQ(config.startFullscreen, defaults.startFullscreen);
     EXPECT_EQ(config.vsync, defaults.vsync);
+    EXPECT_EQ(config.fullHd, defaults.fullHd);
     EXPECT_EQ(config.displayMode, defaults.displayMode);
     EXPECT_EQ(config.trackWindowFocus, defaults.trackWindowFocus);
     EXPECT_TRUE(config.joystick.axes == defaults.joystick.axes);
@@ -1861,6 +1869,7 @@ TEST(ConfigTest, LoadConfigRewritesUnknownAndMissingKeys)
     const nfs::app::Config& config = nfs::app::config();
     EXPECT_EQ(config.language, "french");
     EXPECT_EQ(config.renderer, "gles2");
+    EXPECT_EQ(config.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
     EXPECT_EQ(config.network.port, 4000);
     EXPECT_EQ(config.joystick.axes[0][5], 5);
     EXPECT_EQ(config.joystick.escapeButton[0], -1);
@@ -1870,6 +1879,36 @@ TEST(ConfigTest, LoadConfigRewritesUnknownAndMissingKeys)
     EXPECT_EQ(text, nfs::app::serializeConfig(config));
     EXPECT_EQ(text.find("config_version"), std::string::npos);
     EXPECT_EQ(text.find("unknown_option"), std::string::npos);
+
+    std::error_code error;
+    std::filesystem::remove(path, error);
+}
+
+TEST(ConfigTest, LoadConfigMigratesLegacySquareDisplayModeToFullHd)
+{
+    const std::filesystem::path path = nfs::app::configPath();
+    std::filesystem::create_directories(path.parent_path());
+    {
+        /* Legacy pre-Full-HD file (no full_hd key, old default display_mode = 2). */
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << "[video]\n"
+                "display_mode = 2\n"
+                "renderer = 'auto'\n";
+    }
+
+    nfs::app::loadConfig();
+    EXPECT_EQ(nfs::app::config().displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_TRUE(nfs::app::config().fullHd);
+
+    /* Once migrated (full_hd key present), an explicit 4:3 choice must be respected. */
+    nfs::app::Config explicitFourThree{};
+    explicitFourThree.displayMode = nfs::app::DISPLAY_MODE_ASPECT_4_3;
+    {
+        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        file << nfs::app::serializeConfig(explicitFourThree);
+    }
+    nfs::app::loadConfig();
+    EXPECT_EQ(nfs::app::config().displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
 
     std::error_code error;
     std::filesystem::remove(path, error);
@@ -1915,20 +1954,7 @@ TEST(ConfigTest, ToggleWidescreenPersistsDisplayMode)
         file << nfs::app::serializeConfig(original);
     }
 
-    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
-
-    {
-        std::ifstream file(path, std::ios::binary);
-        const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
-        std::vector<std::string> warnings;
-        const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
-        EXPECT_TRUE(warnings.empty());
-        EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
-        EXPECT_EQ(saved.vsync, original.vsync);
-        EXPECT_EQ(saved.network.port, original.network.port);
-        EXPECT_EQ(saved.joystick.axes[0][5], original.joystick.axes[0][5]);
-    }
-
+    /* Default is Full HD widescreen (3), so first toggle switches to 4:3 (2). */
     EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_ASPECT_4_3);
 
     {
@@ -1938,6 +1964,20 @@ TEST(ConfigTest, ToggleWidescreenPersistsDisplayMode)
         const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
         EXPECT_TRUE(warnings.empty());
         EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
+        EXPECT_EQ(saved.vsync, original.vsync);
+        EXPECT_EQ(saved.network.port, original.network.port);
+        EXPECT_EQ(saved.joystick.axes[0][5], original.joystick.axes[0][5]);
+    }
+
+    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
+
+    {
+        std::ifstream file(path, std::ios::binary);
+        const std::string text(std::istreambuf_iterator<char>{file}, std::istreambuf_iterator<char>{});
+        std::vector<std::string> warnings;
+        const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
+        EXPECT_TRUE(warnings.empty());
+        EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
     }
 
     std::error_code error;
@@ -1950,7 +1990,8 @@ TEST(ConfigTest, ToggleWidescreenCreatesConfigWhenMissing)
     std::error_code error;
     std::filesystem::remove(path, error);
 
-    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_WIDESCREEN);
+    /* Missing config starts from default (widescreen = 3), so toggle writes 4:3 (2). */
+    EXPECT_EQ(nfs::app::toggleWidescreenDisplayMode(), nfs::app::DISPLAY_MODE_ASPECT_4_3);
     ASSERT_TRUE(std::filesystem::is_regular_file(path, error));
 
     std::ifstream file(path, std::ios::binary);
@@ -1958,7 +1999,7 @@ TEST(ConfigTest, ToggleWidescreenCreatesConfigWhenMissing)
     std::vector<std::string> warnings;
     const nfs::app::Config saved = nfs::app::parseConfig(text, warnings);
     EXPECT_TRUE(warnings.empty());
-    EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(saved.displayMode, nfs::app::DISPLAY_MODE_ASPECT_4_3);
 
     std::filesystem::remove(path, error);
 }
@@ -2084,10 +2125,22 @@ TEST(DisplayRectTest, DisplayModeSelectsPresentationRect)
     EXPECT_EQ(rect.width, 1280);
     EXPECT_EQ(rect.height, 720);
 
-    rect = nfs::glide::displayRectForMode(2560, 1080, nfs::app::DISPLAY_MODE_WIDESCREEN);
-    EXPECT_EQ(rect.x, 254);
+    rect = nfs::glide::displayRectForMode(1920, 1080, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(rect.x, 0);
     EXPECT_EQ(rect.y, 0);
-    EXPECT_EQ(rect.width, 2052);
+    EXPECT_EQ(rect.width, 1920);
+    EXPECT_EQ(rect.height, 1080);
+
+    rect = nfs::glide::displayRectForMode(2560, 1080, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(rect.x, 0);
+    EXPECT_EQ(rect.y, 0);
+    EXPECT_EQ(rect.width, 2560);
+    EXPECT_EQ(rect.height, 1080);
+
+    rect = nfs::glide::displayRectForMode(3840, 1080, nfs::app::DISPLAY_MODE_WIDESCREEN);
+    EXPECT_EQ(rect.x, 624);
+    EXPECT_EQ(rect.y, 0);
+    EXPECT_EQ(rect.width, 2592);
     EXPECT_EQ(rect.height, 1080);
 
     rect = nfs::glide::displayRectForMode(1280, 960, nfs::app::DISPLAY_MODE_WIDESCREEN);
@@ -2167,7 +2220,7 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
         "motion_blur_intensity = 0.75\n"
         "exposure = 1.25\n"
         "tone_mapping = \"reinhard\"\n"
-        "anisotropy = 16\n"
+        "anisotropy = 8\n"
         "hd_textures = false\n"
         "dump_textures = true\n";
     const nfs::app::Config parsed = nfs::app::parseConfig(text, warnings);
@@ -2189,7 +2242,7 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
     EXPECT_NEAR(parsed.graphics.motionBlurIntensity, 0.75F, 0.001F);
     EXPECT_NEAR(parsed.graphics.exposure, 1.25F, 0.001F);
     EXPECT_EQ(parsed.graphics.toneMapping, "reinhard");
-    EXPECT_EQ(parsed.graphics.anisotropy, 16);
+    EXPECT_EQ(parsed.graphics.anisotropy, 8);
     EXPECT_FALSE(parsed.graphics.hdTextures);
     EXPECT_TRUE(parsed.graphics.dumpTextures);
 
@@ -2209,7 +2262,7 @@ TEST(ConfigTest, GraphicsConfigOverridesAndValidation)
     EXPECT_EQ(fallback.graphics.msaa, 4);
     EXPECT_NEAR(fallback.graphics.exposure, 0.95F, 0.001F);
     EXPECT_EQ(fallback.graphics.toneMapping, "aces");
-    EXPECT_EQ(fallback.graphics.anisotropy, 8);
+    EXPECT_EQ(fallback.graphics.anisotropy, 16);
 }
 
 TEST(TexturePackTest, DumpAndLoadReplacementRoundTrip)

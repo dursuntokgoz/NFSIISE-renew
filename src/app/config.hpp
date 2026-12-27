@@ -34,7 +34,7 @@ struct GraphicsConfig
     float motionBlurIntensity = 0.28F;   /* 0.0 .. 1.0 */
     float exposure = 0.95F;              /* 0.5 .. 1.8 linear filmic exposure */
     std::string toneMapping = "aces";    /* "none", "aces", or "reinhard" */
-    int anisotropy = 8;                  /* 1, 2, 4, 8, or 16 */
+    int anisotropy = 16;                 /* 1, 2, 4, 8, or 16 */
     bool hdTextures = true;
     bool dumpTextures = false;
 };
@@ -45,7 +45,8 @@ struct Config
     std::string renderer = "auto";
     bool startFullscreen = true;
     bool vsync = true;
-    int displayMode = DISPLAY_MODE_ASPECT_4_3;
+    bool fullHd = true;
+    int displayMode = DISPLAY_MODE_WIDESCREEN;
     bool trackWindowFocus = false;
     GraphicsConfig graphics{};
     win32::JoystickConfig joystick{};
