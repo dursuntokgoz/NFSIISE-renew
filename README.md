@@ -140,12 +140,12 @@ dump_textures = false         # export original textures to textures/dump/<hash>
 
 - **`classic`**: Preserves the original single-pass OpenGL 2.0 / GLES 2.0 look.
 - **`enhanced`** *(default)*: Enables the Next-Gen Full HD OpenGL 3.3 / GLES 3.0 pipeline on the real game — true native 1920×1080+ widescreen FBO (zero pillarbox bars, 1:1 square pixels up to 21:9/20:9), Hardware 4x MSAA + `RGBA16F` HDR framebuffer, texel-space adaptive texture sharpening + Sobel normal mapping, UV-locked micro-detail synthesis (asphalt grit, stone & metallic car paint depth), hemisphere sky/ground lighting + clearcoat horizon reflections, Glide-depth-calibrated SSAO contact shadows and Screen-Space Road Reflections (SSR), 3-level progressive linear HDR bloom, calibrated linear-space ACES filmic tone mapping, speed-reactive radial motion blur, CAS sharpening, 16x anisotropic filtering, and HD PNG texture packs. Menus stay razor-sharp and true-to-color.
-- **`remaster`**: Activates the hybrid 3D PBR render engine (`src/remaster/`) during races (Cook-Torrance GGX + clearcoat metallic car paint, procedural IBL sky reflections, real-time directional PCF shadow mapping, animated steering/spinning wheels, dynamic headlights and brake lights, and wet-asphalt rain reflections) while compositing the original 2D HUD, menus, and cockpit on top.
+- **`remaster`**: Activates the hybrid 3D PBR render engine (`src/remaster/`) during races — Cook-Torrance GGX + clearcoat metallic car paint, **3-Cascade Directional Shadow Maps (CSM)** with texel snapping and smooth cascade blending, **dynamic procedural skydome** (animated 2-layer drifting clouds, solar/lunar discs, atmospheric horizon scatter, and nighttime twinkling starfield), **real EA QFS/FSH textures with NFS2 `CarMaterials` alpha-channel paint masking**, **dual-cone vehicle headlight spotlights**, animated steering/spinning wheels, wet-asphalt rain reflections, and full authentic NFS II SE `.geo` / `.trk` / `.col` asset parsing — while compositing the original 2D HUD, menus, and cockpit on top.
 
 ### HD Texture Packs & Modern 3D Models (`.glb`)
 
 - **HD Textures**: Set `dump_textures = true` once to export original RGBA textures to `textures/dump/<hash>.png`. Place upscaled or custom PNG replacements at `textures/<hash>.png` and keep `hd_textures = true`.
-- **3D Model Replacements (`remaster` mode)**: Place modern glTF 2.0 binary models at `assets/cars/<car_id>.glb` or `assets/tracks/<track_id>.glb`. When absent, the renderer automatically falls back to original `.geo` / `.trk` geometry with generated smooth normals and tangents.
+- **3D Model Replacements (`remaster` mode)**: Place modern glTF 2.0 binary models at `assets/cars/<car_id>.glb` or `assets/tracks/<track_id>.glb`. When absent, the renderer automatically resolves authentic Need For Speed™ II SE PC files (`gamedata/carmodel/pc/<stem>.geo` + `.qfs` and `gamedata/tracks/se/trXX.trk` + `.col` + `.qfs`) using case-insensitive lookups, EA QFS/RefPack decompression, FSH/SHPI decoding, and generated smooth normals and tangents.
 
 ## Features and status
 
@@ -166,10 +166,15 @@ dump_textures = false         # export original textures to textures/dump/<hash>
   tone mapping, CAS sharpening, and internal supersampling (`render_scale`).
 - Hash-based HD PNG texture replacement (`textures/<hash>.png`) and texture
   dumping (`textures/dump/<hash>.png`).
-- Hybrid 3D PBR remaster engine (`render_mode = "remaster"`) with `.geo`,
-  `.trk`, and `.glb` (glTF 2.0) loaders, Cook-Torrance + clearcoat car paint,
-  procedural IBL reflections, real-time PCF shadows, animated wheels, dynamic
-  headlights/taillights, and wet-asphalt rain response.
+- Hybrid 3D PBR remaster engine (`render_mode = "remaster"`) with OpenNFS /
+  LibOpenNFS (MIT)-inspired authentic EA NFS II SE asset loaders (QFS/RefPack
+  LZ77 decompressor, FSH/SHPI texture archives, `CarMaterials` paint-channel
+  masking, 140-byte PC `.geo` car geometry, `"TRAC"` `.trk` + `"COLL"` v11
+  `.col` tracks & roadside structures, and `.glb` glTF 2.0 overrides),
+  3-cascade CSM directional shadows with smooth cascade blending, dynamic
+  procedural skydome (animated clouds, sun/moon & starfield), dual-cone
+  headlight spotlights, Cook-Torrance + clearcoat car paint, animated wheels,
+  and wet-asphalt rain response.
 - Cockpit view.
 - Night-mode cheat (hold `N` while loading a race).
 - In-game "level of detail" option in Graphics Options switches between

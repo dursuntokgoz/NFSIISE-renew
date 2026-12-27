@@ -7,6 +7,7 @@
 #include "game/widescreen.hpp"
 #include "glide/glide.hpp"
 #include "remaster/geometry_utils.hpp"
+#include "remaster/loaders/fsh_loader.hpp"
 #include "remaster/loaders/geo_loader.hpp"
 #include "remaster/loaders/gltf_loader.hpp"
 #include "remaster/loaders/trk_loader.hpp"
@@ -2475,6 +2476,374 @@ TEST(RemasterPbrHelpersTest, WheelMatrixAndCarPaintAndTrackFallback)
     EXPECT_EQ(track.id, "proving_grounds");
     EXPECT_EQ(track.subMeshes.size(), 2u);
     emptyDir.cleanup();
+}
+
+TEST(OpenNfsLoaderTest, QfsDecompressAndFshArchiveDecode)
+{
+    /* Build an authentic SHPI archive:
+     *  - Entry 0: "!pal" (0x24 24-bit RGB palette, 4 entries)
+     *  - Entry 1: "body" (0x7B 8-bit indexed 2x2 texture using global !pal) */
+    std::vector<std::uint8_t> shpi;
+    auto pushU16 = [&](std::uint16_t v) {
+        shpi.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        shpi.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+    };
+    auto pushU32 = [&](std::uint32_t v) {
+        shpi.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        shpi.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+        shpi.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
+        shpi.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+    };
+
+    /* Header (16B) + 2 directory entries (16B) = 32B */
+    const std::uint32_t palOff = 32;
+    const std::uint32_t palSize = 16 + 4 * 3; /* 28B */
+    const std::uint32_t bmpOff = palOff + palSize;
+    const std::uint32_t bmpSize = 16 + 4;     /* 20B */
+    const std::uint32_t totalSize = bmpOff + bmpSize;
+
+    shpi.insert(shpi.end(), {'S', 'H', 'P', 'I'});
+    pushU32(totalSize);
+    pushU32(2); /* numEntries */
+    shpi.insert(shpi.end(), {'G', '2', '6', '4'});
+
+    /* Dir entry 0: !pal */
+    shpi.insert(shpi.end(), {'!', 'p', 'a', 'l'});
+    pushU32(palOff);
+    /* Dir entry 1: body */
+    shpi.insert(shpi.end(), {'b', 'o', 'd', 'y'});
+    pushU32(bmpOff);
+
+    /* Palette entry (0x24 = 24-bit RGB, 4 colours) */
+    shpi.push_back(0x24);
+    shpi.push_back(0);
+    shpi.push_back(0);
+    shpi.push_back(0);
+    pushU16(4); /* width = numColors */
+    pushU16(1); /* height */
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    /* Colour 0: black, Colour 1: green primary paint, Colour 2: blue secondary paint, Colour 3: red baked badge */
+    shpi.insert(shpi.end(), {0, 0, 0, 10, 220, 10, 10, 10, 220, 220, 30, 30});
+
+    /* Bitmap entry (0x7B = Indexed8, 2x2) */
+    shpi.push_back(0x7B);
+    shpi.push_back(0);
+    shpi.push_back(0);
+    shpi.push_back(0);
+    pushU16(2);
+    pushU16(2);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    pushU16(0);
+    shpi.insert(shpi.end(), {1, 2, 3, 0});
+    ASSERT_EQ(shpi.size(), totalSize);
+
+    /* Wrap the SHPI archive in an EA QFS/RefPack compressed stream:
+     * 0x10 0xFB + 3-byte big-endian size + literal chunks + backreference copy + 0xFC stop. */
+    std::vector<std::uint8_t> qfs;
+    qfs.push_back(0x10);
+    qfs.push_back(0xFB);
+    qfs.push_back(static_cast<std::uint8_t>((shpi.size() >> 16) & 0xFFu));
+    qfs.push_back(static_cast<std::uint8_t>((shpi.size() >> 8) & 0xFFu));
+    qfs.push_back(static_cast<std::uint8_t>(shpi.size() & 0xFFu));
+    /* Emit entire payload as 0xE0..0xFB long-literal blocks (4 bytes per step) + 0xFC..0xFF tail. */
+    std::size_t pos = 0;
+    while (pos + 4 <= shpi.size())
+    {
+        const std::size_t quads = std::min<std::size_t>((shpi.size() - pos) / 4u, 28u);
+        qfs.push_back(static_cast<std::uint8_t>(0xDFu + quads));
+        qfs.insert(qfs.end(), shpi.begin() + static_cast<std::ptrdiff_t>(pos), shpi.begin() + static_cast<std::ptrdiff_t>(pos + quads * 4u));
+        pos += quads * 4u;
+    }
+    const std::size_t tail = shpi.size() - pos;
+    qfs.push_back(static_cast<std::uint8_t>(0xFCu + tail));
+    qfs.insert(qfs.end(), shpi.begin() + static_cast<std::ptrdiff_t>(pos), shpi.end());
+
+    EXPECT_TRUE(nfs::remaster::isQfsCompressed(qfs));
+    std::string error;
+    const auto decompressed = nfs::remaster::decompressQfs(qfs, error);
+    ASSERT_TRUE(decompressed.has_value()) << error;
+    EXPECT_EQ(*decompressed, shpi);
+
+    /* Also test QFS back-reference RLE opcode (0x00..0x7F 2-byte command: 2 literals "AB" + copy 4 from offset 2 -> "ABABAB"). */
+    const std::vector<std::uint8_t> rleQfs = {
+        0x10, 0xFB, 0x00, 0x00, 0x06,
+        0x06, 0x01, 'A', 'B', /* b0=0x06 (plain=2, copy=(1)+3=4, offHi=0), b1=0x01 (off=2) */
+        0xFC                  /* stop, 0 trailing literals */
+    };
+    const auto rleOut = nfs::remaster::decompressQfs(rleQfs, error);
+    ASSERT_TRUE(rleOut.has_value()) << error;
+    EXPECT_EQ(std::string(rleOut->begin(), rleOut->end()), "ABABAB");
+
+    /* Parse the QFS-wrapped FSH archive and verify CarMaterials paint mask decoding. */
+    auto archive = nfs::remaster::parseFshBuffer(qfs, error);
+    ASSERT_TRUE(archive.has_value()) << error;
+    EXPECT_TRUE(archive->wasCompressed);
+    EXPECT_EQ(archive->directoryId, "G264");
+    const nfs::remaster::FshTextureImage* bodyPtr = archive->findByName("BODY");
+    ASSERT_NE(bodyPtr, nullptr);
+    EXPECT_EQ(bodyPtr->width, 2u);
+    EXPECT_EQ(bodyPtr->height, 2u);
+
+    nfs::remaster::FshTextureImage decoded = *bodyPtr;
+    decoded.rgba[3 * 4 + 3] = 0; /* Mark pixel 3 as cutout alpha=0 */
+    nfs::remaster::decodeNfs2CarTexture(decoded);
+    EXPECT_TRUE(decoded.usesPaintMask);
+    EXPECT_EQ(decoded.rgba[0 * 4 + 3], nfs::remaster::NFS2_PRIMARY_PAINT_ALPHA);
+    EXPECT_EQ(decoded.rgba[1 * 4 + 3], nfs::remaster::NFS2_SECONDARY_PAINT_ALPHA);
+    EXPECT_EQ(decoded.rgba[2 * 4 + 3], 255u);
+    EXPECT_EQ(decoded.rgba[3 * 4 + 3], 0u);
+}
+
+TEST(OpenNfsLoaderTest, AuthenticPcGeo140ByteAndOddVertexPadding)
+{
+    auto writeU32 = [](std::vector<std::uint8_t>& buf, std::size_t off, std::uint32_t v) {
+        buf[off + 0] = static_cast<std::uint8_t>(v & 0xFFu);
+        buf[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+        buf[off + 2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+        buf[off + 3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+    };
+    auto writeU64 = [&](std::vector<std::uint8_t>& buf, std::size_t off, std::uint64_t v) {
+        writeU32(buf, off, static_cast<std::uint32_t>(v & 0xFFFFFFFFu));
+        writeU32(buf, off + 4, static_cast<std::uint32_t>(v >> 32));
+    };
+    auto writeI16 = [](std::vector<std::uint8_t>& buf, std::size_t off, std::int16_t v) {
+        const auto u = static_cast<std::uint16_t>(v);
+        buf[off + 0] = static_cast<std::uint8_t>(u & 0xFFu);
+        buf[off + 1] = static_cast<std::uint8_t>((u >> 8) & 0xFFu);
+    };
+
+    /* Build authentic 140-byte PC GEO header + 13 part blocks (parts 0..12):
+     *  - Part 0 (High Body): 3 odd vertices (+1 padding record = 4*6B) + 1 triangle poly ("body")
+     *  - Parts 1..11: empty authentic PC block headers (0 verts, 0 polys)
+     *  - Part 12 (Front Right Wheel): 4 vertices + 1 quad poly ("tire") */
+    std::vector<std::uint8_t> geo(140, 0);
+    auto appendBlockHeader = [&](std::uint32_t nVerts, std::uint32_t nPolys) {
+        const std::size_t base = geo.size();
+        geo.resize(base + 52, 0);
+        writeU32(geo, base + 0, nVerts);
+        writeU32(geo, base + 4, nPolys);
+        /* Authentic PC::BLOCK_HEADER trailing padding = {0, 1, 1} at offsets 28, 36, 44. */
+        writeU64(geo, base + 28, 0);
+        writeU64(geo, base + 36, 1);
+        writeU64(geo, base + 44, 1);
+    };
+
+    /* Part 0: 3 vertices (odd -> padded to 4 on disk) + 1 triangle polygon */
+    appendBlockHeader(3, 1);
+    const std::size_t v0Off = geo.size();
+    geo.resize(v0Off + 4 * 6, 0);
+    writeI16(geo, v0Off + 0, -256);
+    writeI16(geo, v0Off + 2, 0);
+    writeI16(geo, v0Off + 4, -256);
+    writeI16(geo, v0Off + 6, 256);
+    writeI16(geo, v0Off + 8, 0);
+    writeI16(geo, v0Off + 10, -256);
+    writeI16(geo, v0Off + 12, 0);
+    writeI16(geo, v0Off + 14, 256);
+    writeI16(geo, v0Off + 16, 256);
+    /* Padding vertex #4 (sentinel values ignored by parser) */
+    writeI16(geo, v0Off + 18, 9999);
+
+    const std::size_t p0Off = geo.size();
+    geo.resize(p0Off + 12, 0);
+    geo[p0Off + 0] = 0x01; /* bit 0 set = triangle in NFS2 PC GEO */
+    geo[p0Off + 4] = 0;
+    geo[p0Off + 5] = 1;
+    geo[p0Off + 6] = 2;
+    geo[p0Off + 7] = 2;
+    geo[p0Off + 8] = 'b';
+    geo[p0Off + 9] = 'o';
+    geo[p0Off + 10] = 'd';
+    geo[p0Off + 11] = 'y';
+
+    /* Empty parts 1..11 */
+    for (int part = 1; part <= 11; ++part)
+    {
+        appendBlockHeader(0, 0);
+    }
+
+    /* Part 12 (Front Right Wheel): 4 vertices + 1 quad */
+    appendBlockHeader(4, 1);
+    const std::size_t v12Off = geo.size();
+    geo.resize(v12Off + 4 * 6, 0);
+    writeI16(geo, v12Off + 0, 128);
+    writeI16(geo, v12Off + 6, 192);
+    writeI16(geo, v12Off + 12, 192);
+    writeI16(geo, v12Off + 14, 128);
+    writeI16(geo, v12Off + 18, 128);
+    writeI16(geo, v12Off + 20, 128);
+
+    const std::size_t p12Off = geo.size();
+    geo.resize(p12Off + 12, 0);
+    geo[p12Off + 0] = 0x00; /* bit 0 clear = quad in NFS2 PC GEO */
+    geo[p12Off + 4] = 0;
+    geo[p12Off + 5] = 1;
+    geo[p12Off + 6] = 2;
+    geo[p12Off + 7] = 3;
+    geo[p12Off + 8] = 't';
+    geo[p12Off + 9] = 'i';
+    geo[p12Off + 10] = 'r';
+    geo[p12Off + 11] = 'e';
+
+    /* Companion FSH texture archive containing paint-masked "body". */
+    nfs::remaster::FshArchiveData archive;
+    nfs::remaster::FshTextureImage tex;
+    tex.name = "body";
+    tex.width = 2;
+    tex.height = 2;
+    tex.rgba = {
+        160, 160, 160, nfs::remaster::NFS2_PRIMARY_PAINT_ALPHA,
+        160, 160, 160, nfs::remaster::NFS2_PRIMARY_PAINT_ALPHA,
+        160, 160, 160, nfs::remaster::NFS2_SECONDARY_PAINT_ALPHA,
+        220, 40, 40, 255,
+    };
+    tex.usesPaintMask = true;
+    archive.nameIndex["body"] = 0;
+    archive.textures.push_back(std::move(tex));
+
+    std::string error;
+    const auto parsed = nfs::remaster::parseGeoCarBuffer(geo, "mcf1", &archive, error);
+    ASSERT_TRUE(parsed.has_value()) << error;
+    ASSERT_EQ(parsed->subMeshes.size(), 2u);
+    EXPECT_FALSE(parsed->subMeshes[0].isWheel);
+    EXPECT_EQ(parsed->subMeshes[0].indices.size(), 3u);
+    EXPECT_TRUE(parsed->subMeshes[0].material.usesNfs2PaintMask);
+    EXPECT_TRUE(parsed->subMeshes[0].material.albedoTexture.valid());
+    EXPECT_TRUE(parsed->subMeshes[1].isWheel);
+    EXPECT_TRUE(parsed->subMeshes[1].isFrontWheel);
+    EXPECT_EQ(parsed->subMeshes[1].indices.size(), 6u);
+}
+
+TEST(OpenNfsLoaderTest, AuthenticTracColAndTextureMappingUVs)
+{
+    /* Verify OpenNFS TextureMapping high-byte mirror/rotation UV alignment helper. */
+    const auto uvDefault = nfs::remaster::computeNfs2TrackUVs(0x0000);
+    const auto uvMirrorV = nfs::remaster::computeNfs2TrackUVs(0x4000);
+    const auto uvTurn90 = nfs::remaster::computeNfs2TrackUVs(0x0200);
+    EXPECT_NEAR(uvDefault[0].x, 1.0F, 0.001F);
+    EXPECT_NEAR(uvDefault[0].y, 0.0F, 0.001F);
+    EXPECT_NEAR(uvMirrorV[0].y, 1.0F, 0.001F);
+    EXPECT_NEAR(uvTurn90[0].x, 0.0F, 0.001F);
+
+    auto appendU16 = [](std::vector<std::uint8_t>& buf, std::uint16_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+    };
+    auto appendU32 = [](std::vector<std::uint8_t>& buf, std::uint32_t v) {
+        buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 8) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 16) & 0xFFu));
+        buf.push_back(static_cast<std::uint8_t>((v >> 24) & 0xFFu));
+    };
+    auto appendI16 = [&](std::vector<std::uint8_t>& buf, std::int16_t v) {
+        appendU16(buf, static_cast<std::uint16_t>(v));
+    };
+
+    /* Build authentic "COLL" v11 buffer with 1 XBID=2 texture block (1 record: texNumber=5, alignment=0x4000 MIRROR_V). */
+    std::vector<std::uint8_t> col;
+    col.insert(col.end(), {'C', 'O', 'L', 'L'});
+    appendU32(col, 11);     /* version */
+    appendU32(col, 16 + 4 + 8 + 10);
+    appendU32(col, 1);      /* nExtraBlocks */
+    appendU32(col, 4);      /* offset relative to byte 16 -> byte 20 */
+    appendU32(col, 8 + 10); /* extra block size */
+    appendU16(col, 2);      /* XBID=2 (TEXTURE_BLOCK_ID) */
+    appendU16(col, 1);      /* nRecords */
+    appendU16(col, 5);      /* texNumber = 5 */
+    appendU16(col, 0x4000); /* alignmentData (MIRROR_V in high byte) */
+    col.insert(col.end(), {128, 128, 128, 32, 32, 32}); /* RGB + RGBlack */
+
+    nfs::remaster::FshArchiveData trackFsh;
+    nfs::remaster::FshTextureImage roadTex;
+    roadTex.name = "0005";
+    roadTex.width = 4;
+    roadTex.height = 4;
+    roadTex.rgba.assign(4 * 4 * 4, 180u);
+    trackFsh.nameIndex["0005"] = 0;
+    trackFsh.textures.push_back(std::move(roadTex));
+
+    std::string error;
+    const auto parsedCol = nfs::remaster::parseColBuffer(col, &trackFsh, error);
+    ASSERT_TRUE(parsedCol.has_value()) << error;
+    ASSERT_EQ(parsedCol->textureTable.size(), 1u);
+    EXPECT_EQ(parsedCol->textureTable[0].texNumber, 5u);
+    EXPECT_EQ(parsedCol->textureTable[0].alignmentData, 0x4000u);
+
+    /* Build authentic "TRAC" buffer: 1 SuperBlock, 1 TrackBlock with 4 vertices & 1 high-res quad using COL tex 0. */
+    const std::uint32_t headerSize = 32 + 4 + 12; /* 48B */
+    const std::uint32_t sbHeaderSize = 12 + 4;    /* 16B */
+    const std::uint32_t blkSize = 88 + 4 * 6 + 1 * 8; /* 120B */
+
+    std::vector<std::uint8_t> trac;
+    trac.insert(trac.end(), {'T', 'R', 'A', 'C'});
+    for (int i = 0; i < 5; ++i) appendU32(trac, 0);
+    appendU32(trac, 1);          /* nSuperBlocks */
+    appendU32(trac, 1);          /* nBlocks */
+    appendU32(trac, headerSize); /* superBlockOffsets[0] */
+    /* blockReferenceCoords[0] = (0, 0, 0) */
+    appendU32(trac, 0);
+    appendU32(trac, 0);
+    appendU32(trac, 0);
+
+    /* SuperBlock header */
+    appendU32(trac, sbHeaderSize + blkSize);
+    appendU32(trac, 1);            /* sbNumBlocks */
+    appendU32(trac, 0);            /* padding */
+    appendU32(trac, sbHeaderSize); /* relBlockOff[0] */
+
+    /* TrackBlock header (88B) */
+    const std::size_t blkStart = trac.size();
+    trac.resize(blkStart + 88, 0);
+    auto setU32At = [&](std::size_t off, std::uint32_t v) {
+        trac[off + 0] = static_cast<std::uint8_t>(v & 0xFFu);
+        trac[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+        trac[off + 2] = static_cast<std::uint8_t>((v >> 16) & 0xFFu);
+        trac[off + 3] = static_cast<std::uint8_t>((v >> 24) & 0xFFu);
+    };
+    auto setU16At = [&](std::size_t off, std::uint16_t v) {
+        trac[off + 0] = static_cast<std::uint8_t>(v & 0xFFu);
+        trac[off + 1] = static_cast<std::uint8_t>((v >> 8) & 0xFFu);
+    };
+    setU32At(blkStart + 0, blkSize);
+    setU32At(blkStart + 4, blkSize);
+    setU16At(blkStart + 68, 4); /* nStickVerts = 4 */
+    setU16At(blkStart + 84, 1); /* pg4 = 1 high-res polygon */
+
+    /* 4 local vertices (int16 * 1/256m) */
+    appendI16(trac, -1024); appendI16(trac, 0); appendI16(trac, 0);
+    appendI16(trac, 1024);  appendI16(trac, 0); appendI16(trac, 0);
+    appendI16(trac, 1024);  appendI16(trac, 0); appendI16(trac, 2048);
+    appendI16(trac, -1024); appendI16(trac, 0); appendI16(trac, 2048);
+
+    /* 1 polygon (8B: i16 rawTex=0, 2B flags, 4B vertex indices) */
+    appendI16(trac, 0);
+    appendU16(trac, 0);
+    trac.insert(trac.end(), {0, 1, 2, 3});
+
+    const auto parsedTrack = nfs::remaster::parseTrkBuffer(trac, "tr00", &(*parsedCol), &trackFsh, error);
+    ASSERT_TRUE(parsedTrack.has_value()) << error;
+    ASSERT_EQ(parsedTrack->subMeshes.size(), 1u);
+    EXPECT_EQ(parsedTrack->subMeshes[0].material.textureName, "0005");
+    EXPECT_TRUE(parsedTrack->subMeshes[0].material.albedoTexture.valid());
+    EXPECT_EQ(parsedTrack->subMeshes[0].indices.size(), 6u);
+    EXPECT_NEAR(parsedTrack->subMeshes[0].vertices[0].uv.y, 1.0F, 0.001F);
+}
+
+TEST(OpenNfsLoaderTest, AuthenticNfs2AssetStemMapping)
+{
+    EXPECT_EQ(nfs::remaster::nfs2CarStemForIndex(0), "mcf1");
+    EXPECT_EQ(nfs::remaster::nfs2CarStemForIndex(1), "ff50");
+    EXPECT_EQ(nfs::remaster::nfs2CarStemForIndex(2), "f355");
+    EXPECT_EQ(nfs::remaster::nfs2CarStemForIndex(14), "fzr2");
+    EXPECT_TRUE(nfs::remaster::nfs2CarStemForIndex(-1).empty());
+    EXPECT_TRUE(nfs::remaster::nfs2CarStemForIndex(99).empty());
+    EXPECT_EQ(nfs::remaster::nfs2TrackStemForIndex(0), "tr00");
+    EXPECT_EQ(nfs::remaster::nfs2TrackStemForIndex(7), "tr07");
 }
 
 int main(int argc, char** argv)

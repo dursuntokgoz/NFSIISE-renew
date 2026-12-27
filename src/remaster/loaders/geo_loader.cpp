@@ -1,18 +1,60 @@
+/* NFS II / NFS II SE PC .geo car model loader with authentic 140-byte header,
+ * odd-vertex padding, 32-part table, and companion QFS/FSH CarMaterials texture
+ * attachment adapted from OpenNFS / LibOpenNFS (MIT License). */
+
 #include "remaster/loaders/geo_loader.hpp"
 
 #include "remaster/geometry_utils.hpp"
+#include "win32/path.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <numbers>
+#include <unordered_map>
 
 namespace nfs::remaster {
 
 namespace {
+
+constexpr std::array<std::string_view, 32> PC_GEO_PART_NAMES = {{
+    "High Additional Body Part",
+    "High Main Body Part",
+    "High Ground Part",
+    "High Front Part",
+    "High Back Part",
+    "High Left Side Part",
+    "High Right Side Part",
+    "High Additional Left Side Part",
+    "High Additional Right Side Part",
+    "High Spoiler Part",
+    "High Additional Part",
+    "High Backlights",
+    "High Front Right Wheel",
+    "High Front Right Wheel Part",
+    "High Front Left Wheel",
+    "High Front Left Wheel Part",
+    "High Rear Right Wheel",
+    "High Rear Right Wheel Part",
+    "High Rear Left Wheel",
+    "High Rear Left Wheel Part",
+    "Medium Additional Body Part",
+    "Medium Main Body Part",
+    "Medium Ground Part",
+    "Low Wheel Part",
+    "Low Main Part",
+    "Low Side Part",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+    "Reserved",
+}};
 
 std::uint16_t readU16Le(std::span<const std::uint8_t> bytes, std::size_t offset)
 {
@@ -39,23 +81,77 @@ std::int32_t readI32Le(std::span<const std::uint8_t> bytes, std::size_t offset)
     return static_cast<std::int32_t>(readU32Le(bytes, offset));
 }
 
-bool isWheelPart(std::uint32_t partIndex)
+std::uint64_t readU64Le(std::span<const std::uint8_t> bytes, std::size_t offset)
 {
-    /* In NFS II SE .geo files, parts 22..25 (0x16..0x19) are the 4 high-detail wheels. */
+    const std::uint64_t lo = readU32Le(bytes, offset);
+    const std::uint64_t hi = readU32Le(bytes, offset + 4);
+    return lo | (hi << 32);
+}
+
+bool hasAuthenticPcBlockHeader(std::span<const std::uint8_t> bytes, std::size_t offset)
+{
+    /* PC::BLOCK_HEADER: padding[3] at offset +28..+52 is always {0, 1, 1}. */
+    if (offset + 52 > bytes.size())
+    {
+        return false;
+    }
+    return readU64Le(bytes, offset + 28) == 0u &&
+           readU64Le(bytes, offset + 36) == 1u &&
+           readU64Le(bytes, offset + 44) == 1u;
+}
+
+bool isPcWheelPart(std::uint32_t partIndex)
+{
+    return partIndex >= 12 && partIndex <= 19;
+}
+
+bool isPcFrontWheelPart(std::uint32_t partIndex)
+{
+    return partIndex >= 12 && partIndex <= 15;
+}
+
+bool isLegacySyntheticWheelPart(std::uint32_t partIndex)
+{
     return partIndex >= 22 && partIndex <= 25;
 }
 
-bool isFrontWheelPart(std::uint32_t partIndex)
+std::string cleanTexName(const std::uint8_t raw[4])
 {
-    return partIndex == 22 || partIndex == 23;
+    std::string out;
+    out.reserve(4);
+    for (int i = 0; i < 4; ++i)
+    {
+        if (raw[i] == 0)
+        {
+            break;
+        }
+        out.push_back(static_cast<char>(std::tolower(raw[i])));
+    }
+    while (!out.empty() && out.back() == ' ')
+    {
+        out.pop_back();
+    }
+    return out;
 }
 
-MaterialTag classifyPartMaterial(std::uint32_t partIndex, std::uint32_t polyFlags, const std::string& texName)
+MaterialTag classifyPartMaterial(std::uint32_t partIndex, bool authenticPc, std::uint32_t polyFlags, const std::string& texName)
 {
-    if (isWheelPart(partIndex))
+    if (authenticPc)
+    {
+        if (isPcWheelPart(partIndex))
+        {
+            return MaterialTag::Rubber;
+        }
+        if (partIndex == 11)
+        {
+            return MaterialTag::Taillight;
+        }
+    }
+    else if (isLegacySyntheticWheelPart(partIndex))
     {
         return MaterialTag::Rubber;
     }
+
     if ((polyFlags & 0x08u) != 0 || texName.find("gl") != std::string::npos || texName.find("win") != std::string::npos)
     {
         return MaterialTag::Glass;
@@ -157,51 +253,68 @@ void appendWheelCylinder(SubMesh& sub, const Vec3& center, float radius, float w
 
 }
 
-std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, std::string_view assetId, std::string& error)
+std::optional<MeshAsset> parseGeoCarBuffer(
+    std::span<const std::uint8_t> bytes,
+    std::string_view assetId,
+    const FshArchiveData* textureArchive,
+    std::string& error)
 {
-    /* NFS II / NFS II SE .geo header: 128 bytes (padding/scale/unknown table). */
-    constexpr std::size_t GEO_HEADER_SIZE = 128;
+    /* Authentic NFS II / NFS II SE PC .geo header is 140 bytes (4B padding +
+     * 32x4B pointer table + 8B zero), followed by up to 32 PC::BLOCK_HEADER
+     * blocks (52B each, ending with padding = {0, 1, 1}). Also retains
+     * compatibility with legacy 128-byte synthetic test buffers. */
+    constexpr std::size_t AUTHENTIC_PC_HEADER_SIZE = 140;
+    constexpr std::size_t LEGACY_HEADER_SIZE = 128;
     constexpr std::size_t GEO_PART_HEADER_SIZE = 52;
-    constexpr std::size_t GEO_VERTEX_SIZE = 6;   /* 3x int16 */
-    constexpr std::size_t GEO_POLYGON_SIZE = 12; /* 4B mapping/flags + 4B indices + 4B texName */
+    constexpr std::size_t GEO_VERTEX_SIZE = 6;   /* 3x int16 (8.8 fixed-point metres) */
+    constexpr std::size_t GEO_POLYGON_SIZE = 12; /* 4B texMapType + 4B indices + 4B texName */
     constexpr std::uint32_t MAX_PARTS = 32;
-    constexpr float GEO_SCALE = 1.0F / 256.0F;
+    constexpr float VERTEX_METRES = 1.0F / 256.0F;
+    constexpr float POSITION_METRES = 1.0F / 65536.0F;
 
-    if (bytes.size() < GEO_HEADER_SIZE + GEO_PART_HEADER_SIZE)
+    if (bytes.size() < LEGACY_HEADER_SIZE + GEO_PART_HEADER_SIZE)
     {
         error = "geo buffer too small for header";
         return std::nullopt;
     }
 
+    const bool authenticPc = hasAuthenticPcBlockHeader(bytes, AUTHENTIC_PC_HEADER_SIZE);
+    std::size_t offset = authenticPc ? AUTHENTIC_PC_HEADER_SIZE : LEGACY_HEADER_SIZE;
+
     MeshAsset asset;
     asset.id = std::string(assetId);
 
-    std::size_t offset = GEO_HEADER_SIZE;
     for (std::uint32_t partIndex = 0; partIndex < MAX_PARTS; ++partIndex)
     {
         if (offset + GEO_PART_HEADER_SIZE > bytes.size())
         {
             break;
         }
+        if (authenticPc && !hasAuthenticPcBlockHeader(bytes, offset))
+        {
+            break;
+        }
 
         const std::uint32_t numVertices = readU32Le(bytes, offset + 0);
         const std::uint32_t numPolygons = readU32Le(bytes, offset + 4);
-        const float posX = static_cast<float>(readI32Le(bytes, offset + 8)) / 65536.0F;
-        const float posY = static_cast<float>(readI32Le(bytes, offset + 12)) / 65536.0F;
-        const float posZ = static_cast<float>(readI32Le(bytes, offset + 16)) / 65536.0F;
+        const float posX = static_cast<float>(readI32Le(bytes, offset + 8)) * POSITION_METRES;
+        const float posY = static_cast<float>(readI32Le(bytes, offset + 12)) * POSITION_METRES;
+        const float posZ = static_cast<float>(readI32Le(bytes, offset + 16)) * POSITION_METRES;
         offset += GEO_PART_HEADER_SIZE;
 
         if (numVertices == 0 && numPolygons == 0)
         {
             continue;
         }
-        if (numVertices > 4096 || numPolygons > 4096)
+        if (numVertices > 4096 || numPolygons > 65536)
         {
             error = "geo part vertex/polygon count out of sane bounds";
             return std::nullopt;
         }
 
-        const std::size_t vertexBytes = static_cast<std::size_t>(numVertices) * GEO_VERTEX_SIZE;
+        /* Authentic NFS2 PC .geo pads odd vertex tables by one 6-byte record. */
+        const std::uint32_t storedVertices = authenticPc ? (numVertices + (numVertices & 1u)) : numVertices;
+        const std::size_t vertexBytes = static_cast<std::size_t>(storedVertices) * GEO_VERTEX_SIZE;
         const std::size_t polyBytes = static_cast<std::size_t>(numPolygons) * GEO_POLYGON_SIZE;
         if (offset + vertexBytes + polyBytes > bytes.size())
         {
@@ -209,26 +322,30 @@ std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, 
             return std::nullopt;
         }
 
+        /* Skip Med/Low LOD parts (20..31) on authentic PC GEO so high-detail
+         * geometry (0..19) is not overdrawn by lower-detail LOD duplicates. */
+        if (authenticPc && partIndex >= 20)
+        {
+            offset += vertexBytes + polyBytes;
+            continue;
+        }
+
         std::vector<Vec3> partPositions(numVertices);
         for (std::uint32_t v = 0; v < numVertices; ++v)
         {
             const std::size_t vo = offset + static_cast<std::size_t>(v) * GEO_VERTEX_SIZE;
             partPositions[v] = {
-                static_cast<float>(readI16Le(bytes, vo + 0)) * GEO_SCALE + posX,
-                static_cast<float>(readI16Le(bytes, vo + 2)) * GEO_SCALE + posY,
-                static_cast<float>(readI16Le(bytes, vo + 4)) * GEO_SCALE + posZ,
+                static_cast<float>(readI16Le(bytes, vo + 0)) * VERTEX_METRES + posX,
+                static_cast<float>(readI16Le(bytes, vo + 2)) * VERTEX_METRES + posY,
+                static_cast<float>(readI16Le(bytes, vo + 4)) * VERTEX_METRES + posZ,
             };
         }
         offset += vertexBytes;
 
-        SubMesh sub;
-        sub.name = "part_" + std::to_string(partIndex);
-        sub.isWheel = isWheelPart(partIndex);
-        sub.isFrontWheel = isFrontWheelPart(partIndex);
-        sub.pivot = {posX, posY, posZ};
-
-        std::uint32_t firstFlags = 0;
-        std::string firstTex;
+        /* Group polygons inside each part by texture name so every texture
+         * group binds its own QFS/FSH texture and PBR material cleanly. */
+        std::unordered_map<std::string, std::size_t> groupIndexByKey;
+        std::vector<SubMesh> partSubMeshes;
 
         for (std::uint32_t p = 0; p < numPolygons; ++p)
         {
@@ -238,37 +355,71 @@ std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, 
             const std::uint8_t v1 = bytes[po + 5];
             const std::uint8_t v2 = bytes[po + 6];
             const std::uint8_t v3 = bytes[po + 7];
-
-            char texChars[5] = {
-                static_cast<char>(bytes[po + 8]),
-                static_cast<char>(bytes[po + 9]),
-                static_cast<char>(bytes[po + 10]),
-                static_cast<char>(bytes[po + 11]),
-                '\0',
-            };
-            if (p == 0)
-            {
-                firstFlags = mappingFlags;
-                firstTex = std::string(texChars);
-            }
+            const std::string texName = cleanTexName(bytes.data() + po + 8);
 
             if (v0 >= numVertices || v1 >= numVertices || v2 >= numVertices)
             {
                 continue;
             }
 
+            const MaterialTag tag = classifyPartMaterial(partIndex, authenticPc, mappingFlags, texName);
+            const std::string groupKey = texName + "#" + std::to_string(static_cast<int>(tag));
+
+            std::size_t groupIdx = 0;
+            if (const auto it = groupIndexByKey.find(groupKey); it != groupIndexByKey.end())
+            {
+                groupIdx = it->second;
+            }
+            else
+            {
+                groupIdx = partSubMeshes.size();
+                groupIndexByKey[groupKey] = groupIdx;
+
+                SubMesh sub;
+                sub.name = (authenticPc && partIndex < PC_GEO_PART_NAMES.size())
+                               ? std::string(PC_GEO_PART_NAMES[partIndex])
+                               : ("part_" + std::to_string(partIndex));
+                sub.isWheel = authenticPc ? isPcWheelPart(partIndex) : isLegacySyntheticWheelPart(partIndex);
+                sub.isFrontWheel = authenticPc ? isPcFrontWheelPart(partIndex) : (partIndex == 22 || partIndex == 23);
+                sub.pivot = {posX, posY, posZ};
+                sub.material = defaultMaterialForTag(tag);
+                sub.material.textureName = texName;
+                sub.material.doubleSided = (mappingFlags & 0x04u) != 0;
+
+                if (textureArchive != nullptr && !texName.empty())
+                {
+                    if (const FshTextureImage* tex = textureArchive->findByName(texName))
+                    {
+                        sub.material.albedoTexture.width = tex->width;
+                        sub.material.albedoTexture.height = tex->height;
+                        sub.material.albedoTexture.rgba = tex->rgba;
+                        sub.material.usesNfs2PaintMask = tex->usesPaintMask;
+                    }
+                }
+                partSubMeshes.push_back(std::move(sub));
+            }
+
+            SubMesh& sub = partSubMeshes[groupIdx];
             const bool isQuad = (mappingFlags & 0x01u) == 0 && v3 < numVertices && v3 != v2;
             const std::uint32_t base = static_cast<std::uint32_t>(sub.vertices.size());
 
+            /* Respect EA NFS2 UV flip flags (bits 2 and 3 in texMapType). */
+            const bool flipU = (mappingFlags & 0x04u) != 0;
+            const bool flipV = (mappingFlags & 0x08u) != 0;
+            const float u0 = flipU ? 1.0F : 0.0F;
+            const float u1 = flipU ? 0.0F : 1.0F;
+            const float vTex0 = flipV ? 1.0F : 0.0F;
+            const float vTex1 = flipV ? 0.0F : 1.0F;
+
             PbrVertex pv0;
             pv0.position = partPositions[v0];
-            pv0.uv = {0.0F, 0.0F};
+            pv0.uv = {u0, vTex0};
             PbrVertex pv1;
             pv1.position = partPositions[v1];
-            pv1.uv = {1.0F, 0.0F};
+            pv1.uv = {u1, vTex0};
             PbrVertex pv2;
             pv2.position = partPositions[v2];
-            pv2.uv = {1.0F, 1.0F};
+            pv2.uv = {u1, vTex1};
 
             sub.vertices.push_back(pv0);
             sub.vertices.push_back(pv1);
@@ -282,7 +433,7 @@ std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, 
             {
                 PbrVertex pv3;
                 pv3.position = partPositions[v3];
-                pv3.uv = {0.0F, 1.0F};
+                pv3.uv = {u0, vTex1};
                 sub.vertices.push_back(pv3);
                 sub.indices.push_back(base + 0);
                 sub.indices.push_back(base + 2);
@@ -291,12 +442,12 @@ std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, 
         }
         offset += polyBytes;
 
-        if (!sub.indices.empty())
+        for (SubMesh& sub : partSubMeshes)
         {
-            sub.material = defaultMaterialForTag(classifyPartMaterial(partIndex, firstFlags, firstTex));
-            sub.material.textureName = firstTex;
-            sub.material.doubleSided = (firstFlags & 0x04u) != 0;
-            asset.subMeshes.push_back(std::move(sub));
+            if (!sub.indices.empty())
+            {
+                asset.subMeshes.push_back(std::move(sub));
+            }
         }
     }
 
@@ -308,6 +459,11 @@ std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, 
 
     finalizeMeshAsset(asset, 45.0F);
     return asset;
+}
+
+std::optional<MeshAsset> parseGeoCarBuffer(std::span<const std::uint8_t> bytes, std::string_view assetId, std::string& error)
+{
+    return parseGeoCarBuffer(bytes, assetId, nullptr, error);
 }
 
 std::optional<MeshAsset> loadGeoCarFile(const std::filesystem::path& path, std::string& error)
@@ -328,7 +484,30 @@ std::optional<MeshAsset> loadGeoCarFile(const std::filesystem::path& path, std::
         return std::nullopt;
     }
 
-    return parseGeoCarBuffer(bytes, path.stem().string(), error);
+    /* Automatically locate and decode companion .qfs / .fsh car texture archive. */
+    std::optional<FshArchiveData> carTextures;
+    std::error_code ec;
+    const std::filesystem::path parent = path.parent_path();
+    const std::string stem = path.stem().string();
+    for (const char* ext : {".qfs", ".fsh", ".QFS", ".FSH"})
+    {
+        const std::filesystem::path candidate = nfs::win32::resolvePath(parent / (stem + ext));
+        if (std::filesystem::is_regular_file(candidate, ec))
+        {
+            std::string texError;
+            if (auto archive = loadFshFile(candidate, texError))
+            {
+                for (FshTextureImage& tex : archive->textures)
+                {
+                    decodeNfs2CarTexture(tex);
+                }
+                carTextures = std::move(*archive);
+                break;
+            }
+        }
+    }
+
+    return parseGeoCarBuffer(bytes, stem, carTextures ? &(*carTextures) : nullptr, error);
 }
 
 MeshAsset buildFallbackSportsCarMesh(std::string_view assetId)

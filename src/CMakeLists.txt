@@ -95,6 +95,7 @@ set(NFS_WRAPPER_SOURCES
     remaster/geometry_utils.cpp
     remaster/pbr_renderer.cpp
     remaster/scene_bridge.cpp
+    remaster/loaders/fsh_loader.cpp
     remaster/loaders/geo_loader.cpp
     remaster/loaders/gltf_loader.cpp
     remaster/loaders/trk_loader.cpp
@@ -135,6 +136,7 @@ set(NFS_WRAPPER_HEADERS
     remaster/pbr_renderer.hpp
     remaster/scene_bridge.hpp
     remaster/scene_types.hpp
+    remaster/loaders/fsh_loader.hpp
     remaster/loaders/geo_loader.hpp
     remaster/loaders/gltf_loader.hpp
     remaster/loaders/trk_loader.hpp

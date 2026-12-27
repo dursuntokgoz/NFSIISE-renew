@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag name (e.g. v2.1.0-remaster)'
+        description: 'Release tag name (e.g. v3.2.0-opennfs)'
         required: true
-        default: 'v2.1.0-remaster'
+        default: 'v3.2.0-opennfs'
 
 permissions:
   contents: write
@@ -142,21 +142,22 @@ jobs:
             TAG="${GITHUB_REF_NAME}"
           fi
           cat > release-notes.md <<'EOF'
-          ## NFSIISE-renew — True Native Full HD & Next-Gen Realism Update
+          ## NFSIISE-renew — OpenNFS Engine & Asset Upgrade (`v3.2.0-opennfs`)
 
           ### Packages
-          - **Windows 10/11 (x64):** `NFSIISE-renew-windows-x64.zip` (standalone `nfs2se.exe` + `SDL3.dll` + patched `text.*` files)
+          - **Windows 10/11 (x64):** `NFSIISE-renew-windows-x64.zip` (standalone `nfs2se.exe` + `SDL3.dll` + patched `text.*` files — zero MinGW DLL dependencies)
           - **Android 8+ (API 25+, arm64-v8a & armeabi-v7a):** `NFSIISE-renew-android-8plus.apk`
 
-          ### What's New
-          - **True Native Full HD (1920×1080+) Edge-to-Edge Widescreen:** Eliminated the hardcoded 4:3 framebuffer width and square pillarbox black bars! Now defaults to native Hor+ widescreen (`display_mode = 3`, supporting 16:9, 16:10, 20:9 Android, and 21:9 ultrawide up to `2.4:1` with 1:1 square pixels and automatic one-time migration of older `nfs2se.toml` files)
-          - **Fixed Glide `1/W` Depth Range for Real-Time SSAO, SSR & Lighting:** Resolved the depth-scale cutoff that prevented SSAO contact shadows, Screen-Space Road Reflections (SSR), and per-pixel lighting from activating across real race track distances
-          - **Next-Gen Material & Surface Realism Shader (`GLSL 330` / `GLES 300 es`):**
-            - Adaptive texel-space sharpening + true **Sobel normal mapping** (turns painted car seams, grilles, bricks, and asphalt markings into 3D-lit relief)
-            - **UV-locked 2-octave micro-detail synthesis** (asphalt grit, stone/concrete roughness, metallic paint depth) to eliminate flat low-res solid fills
-            - **Hemisphere Sky/Ground Lighting + Procedural Clearcoat Horizon Reflections** (realistic automotive sky & horizon reflection band, dual-lobe metallic/clearcoat sun specular, grounded dark undersides, matte foliage)
-          - **Hardware 4x MSAA + `RGBA16F` HDR + 16x Anisotropic Filtering + Depth24 SSAO + Linear-W Road SSR + 3-Level Linear HDR Bloom + Calibrated ACES Tone Mapping**
-          - **HD Texture Packs (`textures/<hash>.png`) & Hybrid 3D PBR `.glb` Remaster Support (`render_mode = "remaster"`)**
+          ### What's New (Selective OpenNFS / LibOpenNFS MIT Integrations)
+          - **Authentic EA NFS II SE Asset & Texture Pipeline (`fsh_loader`, `geo_loader`, `trk_loader`):**
+            - Native **EA QFS / RefPack LZ77** decompression (`0x10 0xFB` / `0x11 0xFB`) & **FSH / SHPI / SHPP** texture archive decoding (global `!pal`, local palettes, indexed/16-bit/24-bit/32-bit bitmaps)
+            - **NFS2 `CarMaterials` Paint-Channel Masking:** Decodes green/blue car paint zones into primary (`alpha=128`) and secondary (`alpha=192`) metallic clearcoat paint channels while preserving authentic badges, grilles, lights, and cutouts
+            - **Authentic 140-byte PC `.geo` Car Models:** Full 32-part table, odd-vertex disk padding, wheel pivot detection, and automatic companion `.qfs`/`.fsh` loading for real CD cars (`mcf1`, `ff50`, `f355`, `fgt9`, `jagr`, `lesp`, `isde`, `fzr2`, etc.)
+            - **Authentic `"TRAC"` `.trk` + `"COLL"` v11 `.col` Tracks:** SuperBlock/TrackBlock road geometry, roadside 3D structures (`XBID=8` & `XBID=7/18/19`), and exact `TextureMapping` mirror/rotation UV alignment
+          - **3-Cascade Directional Shadow Maps (CSM):** Portable 1024×1024 near/mid/far shadow cascades (`22m` / `65m` / `180m`) with texel snapping (zero shimmer) and smooth cascade blending across both Desktop OpenGL and Android OpenGL ES
+          - **Dynamic Procedural Skydome:** Camera-aligned atmospheric horizon scattering, 2-layer animated drifting FBM clouds with rain/storm weather response, daytime sun disc & Mie glow, and nighttime moon + procedural 3D-hashed twinkling starfield
+          - **Dual-Cone Vehicle Headlight Spotlights:** Symmetric left/right bumper emitters with smooth inner/outer cutoff cones, specular wet-road highlights, and quadratic distance attenuation
+          - **Includes all v3.1.0-fullhd improvements:** Native Full HD (`1920×1080`+) edge-to-edge Hor+ widescreen (`display_mode = 3`), Hardware 4x MSAA + `RGBA16F` HDR, Sobel normal mapping, depth-calibrated SSAO & SSR, 3-level linear HDR bloom, and ACES filmic tone mapping
           EOF
 
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then

@@ -3,6 +3,7 @@
 #include "remaster/geometry_utils.hpp"
 #include "remaster/loaders/geo_loader.hpp"
 #include "remaster/loaders/trk_loader.hpp"
+#include "win32/path.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -300,7 +301,7 @@ MeshAsset loadCarAssetWithFallback(
     const std::filesystem::path& gameDataRoot)
 {
     std::error_code ec;
-    const std::filesystem::path glbPath = assetsRoot / "cars" / (std::string(carId) + ".glb");
+    const std::filesystem::path glbPath = nfs::win32::resolvePath(assetsRoot / "cars" / (std::string(carId) + ".glb"));
     if (std::filesystem::is_regular_file(glbPath, ec))
     {
         std::string error;
@@ -310,13 +311,19 @@ MeshAsset loadCarAssetWithFallback(
         }
     }
 
-    const std::filesystem::path geoPath = gameDataRoot / "carmodel" / (std::string(carId) + ".geo");
-    if (std::filesystem::is_regular_file(geoPath, ec))
+    for (const std::filesystem::path& rawCandidate : {
+             gameDataRoot / "carmodel" / "pc" / (std::string(carId) + ".geo"),
+             gameDataRoot / "carmodel" / (std::string(carId) + ".geo"),
+         })
     {
-        std::string error;
-        if (auto geo = loadGeoCarFile(geoPath, error))
+        const std::filesystem::path candidate = nfs::win32::resolvePath(rawCandidate);
+        if (std::filesystem::is_regular_file(candidate, ec))
         {
-            return std::move(*geo);
+            std::string error;
+            if (auto geo = loadGeoCarFile(candidate, error))
+            {
+                return std::move(*geo);
+            }
         }
     }
 
@@ -329,7 +336,7 @@ MeshAsset loadTrackAssetWithFallback(
     const std::filesystem::path& gameDataRoot)
 {
     std::error_code ec;
-    const std::filesystem::path glbPath = assetsRoot / "tracks" / (std::string(trackId) + ".glb");
+    const std::filesystem::path glbPath = nfs::win32::resolvePath(assetsRoot / "tracks" / (std::string(trackId) + ".glb"));
     if (std::filesystem::is_regular_file(glbPath, ec))
     {
         std::string error;
@@ -339,13 +346,20 @@ MeshAsset loadTrackAssetWithFallback(
         }
     }
 
-    const std::filesystem::path trkPath = gameDataRoot / "tracks" / (std::string(trackId) + ".trk");
-    if (std::filesystem::is_regular_file(trkPath, ec))
+    for (const std::filesystem::path& rawCandidate : {
+             gameDataRoot / "tracks" / "se" / (std::string(trackId) + ".trk"),
+             gameDataRoot / "tracks" / "pc" / (std::string(trackId) + ".trk"),
+             gameDataRoot / "tracks" / (std::string(trackId) + ".trk"),
+         })
     {
-        std::string error;
-        if (auto trk = loadTrkFile(trkPath, error))
+        const std::filesystem::path candidate = nfs::win32::resolvePath(rawCandidate);
+        if (std::filesystem::is_regular_file(candidate, ec))
         {
-            return std::move(*trk);
+            std::string error;
+            if (auto trk = loadTrkFile(candidate, error))
+            {
+                return std::move(*trk);
+            }
         }
     }
 

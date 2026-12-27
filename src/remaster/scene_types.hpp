@@ -231,10 +231,24 @@ enum class MaterialTag : std::uint8_t
     Sky
 };
 
+struct RgbaTextureData
+{
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::vector<std::uint8_t> rgba;
+
+    bool valid() const
+    {
+        return width > 0 && height > 0 &&
+               rgba.size() >= static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
+    }
+};
+
 struct PbrMaterial
 {
     MaterialTag tag = MaterialTag::Unknown;
     Vec4 baseColor{1.0F, 1.0F, 1.0F, 1.0F};
+    Vec4 secondaryColor{0.32F, 0.34F, 0.38F, 1.0F};
     float metallic = 0.0F;
     float roughness = 0.5F;
     float clearcoat = 0.0F;
@@ -242,7 +256,9 @@ struct PbrMaterial
     Vec3 emissive{0.0F, 0.0F, 0.0F};
     bool doubleSided = false;
     bool transparent = false;
+    bool usesNfs2PaintMask = false;
     std::string textureName;
+    RgbaTextureData albedoTexture;
 };
 
 struct PbrVertex
